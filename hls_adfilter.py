@@ -1,10 +1,11 @@
 """HLS（.m3u8）在线片源插播广告识别与无感过滤。
 
-结合在线片源多条线路的实际播放清单特征，采用四重高精度规则识别中插/片尾广告片段：
-1. 帧率网格异常（对抗高频伪造 #EXT-X-DISCONTINUITY 的线路，如 24fps 正片里混入 25fps/30fps 广告）；
-2. 重复广告指纹（同一集内多处插入完全相同切片时长组合的广告块，即便广告与正片同帧率也能识别）；
+结合在线片源多条线路的实际播放清单特征，采用五重高精度规则识别中插/片尾广告片段：
+1. 帧率网格异常与整数秒主网格异常（对抗高频伪造 #EXT-X-DISCONTINUITY 的线路，及全整数秒正片混入小数帧率广告）；
+2. 重复广告指纹（重复时长指纹与重复切片 URI 路径指纹，即便与正片同帧率也能识别，自动排除 Byte-Range 单文件流）；
 3. 稀疏不连续夹心块（常规线路里夹在长正片块之间的 4~45 秒短不连续片段）；
-4. 独立广告域名/路径特征块。
+4. 独立广告域名/路径特征块；
+5. 周期性伪造断点节拍异常（如 5 片倍数节拍中相邻拆分广告对、以及严格固定节拍下的时长突变块）。
 
 安全保护：
 - 仅对点播清单（含 #EXT-X-ENDLIST 且时长 >= 3 分钟）启用；
@@ -173,6 +174,21 @@ def _parse_media_playlist(text: str, base_url: str) -> tuple[list[str], list[lis
     return headers, non_empty, has_endlist
 
 
+def _has_byte_range(block: list[Segment]) -> bool:
+    return any(
+        line.startswith("#EXT-X-BYTERANGE:")
+        for seg in block
+        for line in seg.extra_lines
+    )
+
+
+def _distinct_path_signature(block: list[Segment]) -> tuple[str, ...] | None:
+    paths = tuple(urlsplit(seg.uri).path or "" for seg in block)
+    if any(not p for p in paths) or len(set(paths)) < 2:
+        return None
+    return paths
+
+
 def _detect_ad_blocks(blocks: list[list[Segment]]) -> set[int]:
     all_segments = [seg for block in blocks for seg in block]
     total_segs = len(all_segments)
@@ -185,18 +201,30 @@ def _detect_ad_blocks(blocks: list[list[Segment]]) -> set[int]:
         return set()
     med_seg_dur = median(durations)
     dom_fps, dom_coverage = _dominant_fps(durations)
+    int_coverage = sum(1 for d in durations if abs(d - round(d)) <= 0.02) / len(durations)
     block_durs = [sum(seg.duration for seg in block) for block in blocks]
     block_count = len(blocks)
 
     ad_indices: set[int] = set()
 
-    # 规则 1：帧率网格异常（支持合并被伪造 DISCONTINUITY 拆成相邻 2~3 块的同一段广告）
+    # 规则 1：帧率网格异常（支持合并被伪造 DISCONTINUITY 拆成相邻 2~3 块的同一段广告；
+    # 高置信度主帧率下同步识别 25/30fps 公倍网格导致的 45%~59% 偏离块）
     if dom_coverage >= 0.88 and total_segs >= 30:
         non_dom_counts = [sum(1 for seg in block if not _fits_fps(seg.duration, dom_fps)) for block in blocks]
-        anomalous = [
-            (non_dom_counts[i] / len(blocks[i])) >= 0.60
-            for i in range(block_count)
-        ]
+        anomalous: list[bool] = []
+        for i, block in enumerate(blocks):
+            count = len(block)
+            non_dom = non_dom_counts[i]
+            ratio = non_dom / count
+            is_odd = ratio >= 0.60
+            if not is_odd and dom_coverage >= 0.94 and count <= 12 and 4.0 <= block_durs[i] <= MAX_AD_SECONDS_PER_BLOCK:
+                if non_dom >= 3 and ratio >= 0.45:
+                    is_odd = True
+                else:
+                    avg_d = block_durs[i] / count
+                    if non_dom >= 2 and ratio >= 0.40 and (avg_d <= med_seg_dur * 0.68 or avg_d >= med_seg_dur * 1.6):
+                        is_odd = True
+            anomalous.append(is_odd)
         i = 0
         while i < block_count:
             if not anomalous[i]:
@@ -218,24 +246,87 @@ def _detect_ad_blocks(blocks: list[list[Segment]]) -> set[int]:
                 ad_indices.update(range(i, j))
             i = j
 
+    # 规则 1b：整数秒主网格异常（对抗全 5.0s 等整数正片被少数 30fps 小数广告反夺主帧率的线路）
+    if int_coverage >= 0.92 and total_segs >= 30:
+        for i in range(1, block_count):
+            if i in ad_indices:
+                continue
+            block = blocks[i]
+            b_dur = block_durs[i]
+            if not (4.0 <= b_dur <= MAX_AD_SECONDS_PER_BLOCK and 2 <= len(block) <= 16):
+                continue
+            non_int = sum(1 for seg in block if abs(seg.duration - round(seg.duration)) > 0.02)
+            avg_d = b_dur / len(block)
+            if non_int >= 3 and (non_int / len(block)) >= 0.60 and (avg_d <= med_seg_dur * 0.72 or avg_d >= med_seg_dur * 1.45):
+                ad_indices.add(i)
+
     # 规则 2：同一集内重复出现的非平凡时长指纹（含相邻短块拼接，可识别与正片同帧率的重复广告）
     dense_blocks = block_count > 24
-    sig_occurrences: dict[tuple[float, ...], list[tuple[int, int]]] = {}
+    single_occ: dict[tuple[float, ...], list[tuple[int, int]]] = {}
     for i in range(block_count):
         if 2 <= len(blocks[i]) <= 12 and 5.0 <= block_durs[i] <= MAX_AD_SECONDS_PER_BLOCK:
             sig = tuple(round(seg.duration, 2) for seg in blocks[i])
             if _is_nontrivial_signature(sig, dense_blocks=dense_blocks):
-                sig_occurrences.setdefault(sig, []).append((i, i + 1))
-        if i + 1 < block_count and len(blocks[i]) <= 8 and len(blocks[i + 1]) <= 8:
+                single_occ.setdefault(sig, []).append((i, i + 1))
+    repeated_single_blocks: set[int] = set()
+    for spans in single_occ.values():
+        if len(spans) >= 2:
+            for start, end in spans:
+                repeated_single_blocks.update(range(start, end))
+    ad_indices.update(repeated_single_blocks)
+
+    pair_occ: dict[tuple[float, ...], list[tuple[int, int]]] = {}
+    for i in range(block_count - 1):
+        if i in repeated_single_blocks or (i + 1) in repeated_single_blocks:
+            continue
+        if len(blocks[i]) <= 8 and len(blocks[i + 1]) <= 8:
             pair_segs = len(blocks[i]) + len(blocks[i + 1])
             pair_dur = block_durs[i] + block_durs[i + 1]
             if 3 <= pair_segs <= 12 and 5.0 <= pair_dur <= MAX_AD_SECONDS_PER_BLOCK:
                 sig = tuple(round(seg.duration, 2) for seg in (*blocks[i], *blocks[i + 1]))
                 if _is_nontrivial_signature(sig, dense_blocks=dense_blocks):
-                    sig_occurrences.setdefault(sig, []).append((i, i + 2))
-
-    for spans in sig_occurrences.values():
+                    pair_occ.setdefault(sig, []).append((i, i + 2))
+    for spans in pair_occ.values():
         non_overlapping: list[tuple[int, int]] = []
+        last_end = -1
+        for start, end in spans:
+            if start >= last_end:
+                non_overlapping.append((start, end))
+                last_end = end
+        if len(non_overlapping) >= 2:
+            for start, end in non_overlapping:
+                ad_indices.update(range(start, end))
+
+    # 规则 2b：重复切片 URI 路径指纹（如 IK 线路同帧率多处插播完全相同切片；排除 Byte-Range 单文件流）
+    uri_single_occ: dict[tuple[str, ...], list[tuple[int, int]]] = {}
+    for i in range(block_count):
+        block = blocks[i]
+        if 2 <= len(block) <= 15 and 4.0 <= block_durs[i] <= MAX_AD_SECONDS_PER_BLOCK and not _has_byte_range(block):
+            path_sig = _distinct_path_signature(block)
+            if path_sig is not None:
+                uri_single_occ.setdefault(path_sig, []).append((i, i + 1))
+    repeated_uri_singles: set[int] = set()
+    for spans in uri_single_occ.values():
+        if len(spans) >= 2:
+            for start, end in spans:
+                repeated_uri_singles.update(range(start, end))
+    ad_indices.update(repeated_uri_singles)
+
+    uri_pair_occ: dict[tuple[str, ...], list[tuple[int, int]]] = {}
+    for i in range(block_count - 1):
+        if i in repeated_uri_singles or (i + 1) in repeated_uri_singles:
+            continue
+        if len(blocks[i]) <= 8 and len(blocks[i + 1]) <= 8:
+            pair_segs = len(blocks[i]) + len(blocks[i + 1])
+            pair_dur = block_durs[i] + block_durs[i + 1]
+            if 3 <= pair_segs <= 15 and 4.0 <= pair_dur <= MAX_AD_SECONDS_PER_BLOCK:
+                combined = [*blocks[i], *blocks[i + 1]]
+                if not _has_byte_range(combined):
+                    path_sig = _distinct_path_signature(combined)
+                    if path_sig is not None:
+                        uri_pair_occ.setdefault(path_sig, []).append((i, i + 2))
+    for spans in uri_pair_occ.values():
+        non_overlapping = []
         last_end = -1
         for start, end in spans:
             if start >= last_end:
@@ -287,6 +378,56 @@ def _detect_ad_blocks(blocks: list[list[Segment]]) -> set[int]:
             ad_path = all(_AD_PATH_RE.search(urlsplit(s.uri).path or "") for s in block)
             if diff_host or ad_path:
                 ad_indices.add(i)
+
+    # 规则 5：高频周期性伪造断点节拍异常
+    if block_count >= 20:
+        n_int = block_count - 1
+        interior_sizes = [len(blocks[i]) for i in range(n_int)]
+        mode_k, mode_count = Counter(interior_sizes).most_common(1)[0]
+
+        # 5a：k 倍数节拍线路（如大陆专用 k=5），插播广告在连续短块末尾被拆成和为 k 的相邻两块 (2,3)/(3,2)；
+        # 若前导多出 1 个被截断的正片短块（如 [4,2,3] 或 [1,2,3]），仅移除末尾广告对，绝不误删正片
+        if 3 <= mode_k <= 12 and (mode_count / n_int) >= 0.50:
+            mult_count = sum(1 for sz in interior_sizes if sz % mode_k == 0)
+            if (mult_count / n_int) >= 0.85:
+                cand_pairs: list[tuple[int, int]] = []
+                i = 0
+                while i < n_int:
+                    if interior_sizes[i] < mode_k:
+                        j = i
+                        while j < n_int and interior_sizes[j] < mode_k:
+                            j += 1
+                        if j - i >= 2 and (j == n_int or interior_sizes[j] % mode_k == 0):
+                            a, b = j - 2, j - 1
+                            pair_segs = len(blocks[a]) + len(blocks[b])
+                            pair_dur = block_durs[a] + block_durs[b]
+                            if pair_segs == mode_k and 8.0 <= pair_dur <= 45.0:
+                                cand_pairs.append((a, b))
+                        i = j
+                    else:
+                        i += 1
+                if 1 <= len(cand_pairs) <= 8:
+                    for a, b in cand_pairs:
+                        ad_indices.add(a)
+                        ad_indices.add(b)
+
+        # 5b：严格固定 k 节拍线路（如秒播 k=3，88%+ 正片块片数完全一致），识别片数跳变且切片均长异常的插播块
+        if 2 <= mode_k <= 8 and (mode_count / n_int) >= 0.88:
+            near_med = sum(
+                1 for idx in range(n_int)
+                if med_seg_dur * 0.75 <= (block_durs[idx] / len(blocks[idx])) <= med_seg_dur * 1.35
+            )
+            if (near_med / n_int) >= 0.80:
+                for i in range(1, n_int):
+                    if i in ad_indices:
+                        continue
+                    block = blocks[i]
+                    b_dur = block_durs[i]
+                    if len(block) == mode_k or not (4.0 <= b_dur <= 45.0 and len(block) <= 16):
+                        continue
+                    avg_d = b_dur / len(block)
+                    if avg_d <= med_seg_dur * 0.62 or avg_d >= med_seg_dur * 1.65:
+                        ad_indices.add(i)
 
     # 全局安全上限：防止异常片源被误删正片
     removed_dur = sum(block_durs[i] for i in ad_indices)

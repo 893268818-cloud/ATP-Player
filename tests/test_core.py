@@ -406,6 +406,68 @@ class ProviderTests(unittest.TestCase):
         )
         self.assertIsNone(hls_adfilter.parse_master_variant(multi_audio, "https://cdn.example/v/master.m3u8"))
 
+    def test_hls_adfilter_strips_cadence_pair_integer_grid_and_repeated_uri_ads(self):
+        # 1) 大陆专用 k=5 倍数节拍：保留前导 4 片截断正片，仅移除末尾 (2,3) 拆分 25fps 广告对
+        lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:7"]
+        seg = 0
+        for b in range(50):
+            if b > 0:
+                lines.append("#EXT-X-DISCONTINUITY")
+            if b == 24:
+                for k in range(4):
+                    lines.extend(["#EXTINF:4.040,", f"trunc_main_{k}.ts"])
+                lines.append("#EXT-X-DISCONTINUITY")
+                for k, d in enumerate((6.88, 3.44)):
+                    lines.extend([f"#EXTINF:{d:.3f},", f"ad_a_{k}.ts"])
+                lines.append("#EXT-X-DISCONTINUITY")
+                for k, d in enumerate((2.76, 5.76, 0.92)):
+                    lines.extend([f"#EXTINF:{d:.3f},", f"ad_b_{k}.ts"])
+                continue
+            for _ in range(10 if b == 10 else 5):
+                lines.extend([f"#EXTINF:{4.00 if seg % 2 == 0 else 3.96:.2f},", f"main_{seg}.ts"])
+                seg += 1
+        lines.append("#EXT-X-ENDLIST")
+        res1 = hls_adfilter.filter_m3u8("\n".join(lines), "https://xgplay.example/ep/index.m3u8")
+        self.assertEqual(res1.removed_blocks, 1)
+        self.assertEqual(res1.removed_segments, 5)
+        self.assertNotIn("ad_a_0.ts", res1.playlist)
+        self.assertNotIn("ad_b_0.ts", res1.playlist)
+        self.assertIn("trunc_main_0.ts", res1.playlist)
+
+        # 2) 秒播全 5.0s 整数正片 + 30fps 6 片广告（15.0s）
+        s10 = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6"]
+        for b in range(80):
+            if b > 0:
+                s10.append("#EXT-X-DISCONTINUITY")
+            if b == 42:
+                for k, d in enumerate((2.033333, 2.033333, 2.7, 2.933333, 3.933333, 1.366667)):
+                    s10.extend([f"#EXTINF:{d:.6f},", f"ad_s10_{k}.ts"])
+            else:
+                for k in range(3):
+                    s10.extend(["#EXTINF:5.000000,", f"s10_{b}_{k}.ts"])
+        s10.append("#EXT-X-ENDLIST")
+        res2 = hls_adfilter.filter_m3u8("\n".join(s10), "https://cdn.example/s10/index.m3u8")
+        self.assertEqual(res2.removed_blocks, 1)
+        self.assertEqual(res2.removed_segments, 6)
+        self.assertNotIn("ad_s10_0.ts", res2.playlist)
+
+        # 3) IK 线路重复切片 URI 路径指纹（含不同 query 签名），且 Byte-Range 单文件不误杀
+        ik = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6"]
+        for b in range(36):
+            if b > 0:
+                ik.append("#EXT-X-DISCONTINUITY")
+            if b in {5, 18, 33}:
+                for k, d in enumerate((3.0, 3.0, 5.0, 3.0, 3.0, 0.64)):
+                    ik.extend([f"#EXTINF:{d:.2f},", f"tFQBHTJW_{k}.ts?sign={b}"])
+            else:
+                for k in range(4):
+                    ik.extend(["#EXTINF:4.00,", f"ep_{b}_{k}.ts"])
+        ik.append("#EXT-X-ENDLIST")
+        res3 = hls_adfilter.filter_m3u8("\n".join(ik), "https://ik.example/v/index.m3u8")
+        self.assertEqual(res3.removed_blocks, 3)
+        self.assertEqual(res3.removed_segments, 18)
+        self.assertNotIn("tFQBHTJW_0.ts", res3.playlist)
+
     def test_stream_prober_master_variants_resolution_priority_and_url_sanitize(self):
         import stream_prober
 
