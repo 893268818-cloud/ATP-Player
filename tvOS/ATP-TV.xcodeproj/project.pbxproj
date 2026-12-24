@@ -41,6 +41,10 @@
 		AA2000010000000000000016 /* TVArtworkLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000016 /* TVArtworkLoader.swift */; };
 		AA2000010000000000000017 /* LocalStillExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000017 /* LocalStillExtractor.swift */; };
 		AA2000010000000000000018 /* TVNativeCollectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000018 /* TVNativeCollectionViews.swift */; };
+		AA2000010000000000000020 /* HLSAdFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000020 /* HLSAdFilter.swift */; };
+		AA2000010000000000000021 /* MarqueeShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000021 /* MarqueeShield.swift */; };
+		AA2000010000000000000022 /* OnlineHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000022 /* OnlineHomeView.swift */; };
+		AA2000010000000000000023 /* AdShieldAndOnlineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000023 /* AdShieldAndOnlineTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -103,6 +107,10 @@
 		AA2000020000000000000017 /* LocalStillExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStillExtractor.swift; sourceTree = "<group>"; };
 		AA2000020000000000000018 /* TVNativeCollectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVNativeCollectionViews.swift; sourceTree = "<group>"; };
 		AA2000020000000000000019 /* NotoSansSC-Medium.otf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "NotoSansSC-Medium.otf"; path = "Resources/SubtitleFonts/NotoSansSC-Medium.otf"; sourceTree = "<group>"; };
+		AA2000020000000000000020 /* HLSAdFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HLSAdFilter.swift; sourceTree = "<group>"; };
+		AA2000020000000000000021 /* MarqueeShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarqueeShield.swift; sourceTree = "<group>"; };
+		AA2000020000000000000022 /* OnlineHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineHomeView.swift; sourceTree = "<group>"; };
+		AA2000020000000000000023 /* AdShieldAndOnlineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdShieldAndOnlineTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -150,6 +158,9 @@
 				AA2000020000000000000016 /* TVArtworkLoader.swift */,
 				AA2000020000000000000017 /* LocalStillExtractor.swift */,
 				AA2000020000000000000018 /* TVNativeCollectionViews.swift */,
+				AA2000020000000000000020 /* HLSAdFilter.swift */,
+				AA2000020000000000000021 /* MarqueeShield.swift */,
+				AA2000020000000000000022 /* OnlineHomeView.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -159,6 +170,7 @@
 			children = (
 				DDA200D33059B49ED019D8ED /* CatalogParsingTests.swift */,
 				AA2000020000000000000014 /* LocalLibraryTests.swift */,
+				AA2000020000000000000023 /* AdShieldAndOnlineTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -303,6 +315,9 @@
 				AA2000010000000000000016 /* TVArtworkLoader.swift in Sources */,
 				AA2000010000000000000017 /* LocalStillExtractor.swift in Sources */,
 				AA2000010000000000000018 /* TVNativeCollectionViews.swift in Sources */,
+				AA2000010000000000000020 /* HLSAdFilter.swift in Sources */,
+				AA2000010000000000000021 /* MarqueeShield.swift in Sources */,
+				AA2000010000000000000022 /* OnlineHomeView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -312,6 +327,7 @@
 			files = (
 				D9919D0CB3BCF8F052595A4D /* CatalogParsingTests.swift in Sources */,
 				AA2000010000000000000014 /* LocalLibraryTests.swift in Sources */,
+				AA2000010000000000000023 /* AdShieldAndOnlineTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,14 +347,14 @@
 			baseConfigurationReference = AA1000030000000000000001 /* ATP-TV.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 45;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = ATP;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.8;
+				MARKETING_VERSION = 1.6.14;
 				PRODUCT_BUNDLE_IDENTIFIER = app.atp.player.tv;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -350,14 +366,14 @@
 			baseConfigurationReference = AA1000030000000000000001 /* ATP-TV.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 45;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = ATP;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.6.8;
+				MARKETING_VERSION = 1.6.14;
 				PRODUCT_BUNDLE_IDENTIFIER = app.atp.player.tv;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;

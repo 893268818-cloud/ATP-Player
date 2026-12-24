@@ -2644,6 +2644,133 @@ final class LocalLibraryTests: XCTestCase {
         XCTAssertEqual(SMBMPVStreamRegistry.sanitizedExtension(from: "超级飞侠.奇怪 扩展"), "mkv")
         XCTAssertEqual(SMBMPVStreamRegistry.sanitizedExtension(from: "noext"), "mkv")
     }
+
+    // MARK: - 26. 本地 libmpv 播放防 Apple TV 自动屏保回归测试
+
+    @MainActor
+    func testLocalMPVPlaybackDisablesIdleTimerDuringPlaybackAndRestoresOnPauseBackgroundShutdown() async throws {
+        final class InlineByteStreamSource: SMBByteStreamSource, @unchecked Sendable {
+            let displayName = "idle_timer_sample.wav"
+            let data: Data
+            let queue = DispatchQueue(label: "test.atpsmb.idletimer", attributes: .concurrent)
+
+            var knownFileSize: Int64 { Int64(data.count) }
+
+            init(data: Data) { self.data = data }
+
+            func startStreaming(
+                from offset: Int64,
+                onChunk: @Sendable @escaping (_ chunkOffset: Int64, _ totalSize: Int64, _ data: Data) -> Bool,
+                completion: @Sendable @escaping (_ error: Error?) -> Void
+            ) {
+                queue.async {
+                    var pos = Int(max(0, offset))
+                    let total = self.data.count
+                    let chunk = 256 * 1024
+                    while pos < total {
+                        let end = min(pos + chunk, total)
+                        if !onChunk(Int64(pos), Int64(total), self.data.subdata(in: pos..<end)) {
+                            completion(nil)
+                            return
+                        }
+                        pos = end
+                    }
+                    completion(nil)
+                }
+            }
+        }
+
+        // 自包含 6 秒 44.1kHz 立体声 PCM WAV，留出充足窗口验证起播→暂停→继续→后台→退出完整防屏保状态机
+        let sampleRate: UInt32 = 44_100
+        let pcmBytes = Int(sampleRate) * 6 * 4
+        var wav = Data()
+        func appendLE<T: FixedWidthInteger>(_ v: T) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36 + pcmBytes))
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(UInt16(2))
+        appendLE(sampleRate)
+        appendLE(sampleRate * 4)
+        appendLE(UInt16(4))
+        appendLE(UInt16(16))
+        wav.append(contentsOf: "data".utf8)
+        appendLE(UInt32(pcmBytes))
+        wav.append(Data(count: pcmBytes))
+
+        let source = InlineByteStreamSource(data: wav)
+        let (token, streamURL) = SMBMPVStreamRegistry.shared.registerCustomSource(source, fileExtension: "wav")
+        defer { SMBMPVStreamRegistry.shared.unregister(token: token) }
+
+        let keyWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        keyWindow.makeKeyAndVisible()
+
+        UIApplication.shared.isIdleTimerDisabled = false
+        let player = LocalMPVPlayerController()
+        defer {
+            player.shutdown()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+
+        let hostVC = LocalMPVHostViewController()
+        hostVC.controller = player
+        hostVC.streamURL = streamURL
+        keyWindow.rootViewController = hostVC
+
+        // 1. 起播后必须自动关闭系统闲置计时器，防止 Apple TV 自动进入屏保
+        for _ in 0..<40 {
+            if player.isReady && !player.isPaused && UIApplication.shared.isIdleTimerDisabled {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(player.isReady, "本地 libmpv 应正常起播")
+        XCTAssertTrue(player.shouldPreventIdleSleep)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "本地 libmpv 播放中必须关闭系统屏保计时")
+
+        // 2. 暂停后立即恢复系统闲置计时器
+        player.setPaused(true)
+        for _ in 0..<25 {
+            if player.isPaused && !UIApplication.shared.isIdleTimerDisabled {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        XCTAssertTrue(player.isPaused)
+        XCTAssertFalse(player.shouldPreventIdleSleep)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "本地视频暂停时必须恢复系统屏保计时")
+
+        // 3. 恢复播放后重新开启防屏保
+        player.setPaused(false)
+        for _ in 0..<25 {
+            if !player.isPaused && UIApplication.shared.isIdleTimerDisabled {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        XCTAssertFalse(player.isPaused)
+        XCTAssertTrue(player.shouldPreventIdleSleep)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "恢复播放后必须重新关闭系统屏保计时")
+
+        // 4. 退回后台立刻同步释放防屏保锁
+        player.handleBackground()
+        XCTAssertTrue(player.isPaused)
+        XCTAssertFalse(player.shouldPreventIdleSleep)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "应用退回后台时必须立即释放防屏保锁")
+
+        // 5. 关闭播放器后确保状态彻底归位
+        player.shutdown()
+        XCTAssertFalse(player.shouldPreventIdleSleep)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        try? await Task.sleep(for: .milliseconds(150))
+    }
 }
 
 private extension LocalLibraryCoordinator {

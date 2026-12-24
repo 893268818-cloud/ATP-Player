@@ -140,8 +140,12 @@ final class MPVMetalLayer: CAMetalLayer {
 /// 驱动单一 MPVKit 播放引擎的控制器（Metal + VideoToolbox + libdovi DV→HDR10 + libass + avfoundation 多声道 LPCM + `atpsmb://` 零拷贝直连流）。
 @MainActor
 final class LocalMPVPlayerController: ObservableObject {
-    @Published private(set) var isReady = false
-    @Published private(set) var isPaused = false
+    @Published private(set) var isReady = false {
+        didSet { syncIdleTimer() }
+    }
+    @Published private(set) var isPaused = false {
+        didSet { syncIdleTimer() }
+    }
     @Published private(set) var isBuffering = true
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
@@ -153,11 +157,41 @@ final class LocalMPVPlayerController: ObservableObject {
     @Published private(set) var isSubtitleAutoSynced = false
     @Published private(set) var hasSubtitleAutoSyncReference = false
     @Published private(set) var chapters: [PlayerChapter] = []
-    @Published private(set) var didReachEOF = false
-    @Published private(set) var errorMessage: String?
+    @Published private(set) var didReachEOF = false {
+        didSet { syncIdleTimer() }
+    }
+    @Published private(set) var errorMessage: String? {
+        didSet { syncIdleTimer() }
+    }
 
     var onProgressSample: ((Double, Double) -> Void)?
     var onTrackPreferenceChanged: ((LocalTrackPreference) -> Void)?
+
+    private let idleTimerToken = UUID()
+    private let idleTimerGuard: PlaybackIdleTimerGuard
+    private var hasActivePlaybackSession = false {
+        didSet { syncIdleTimer() }
+    }
+
+    init(idleTimerGuard: PlaybackIdleTimerGuard = .shared) {
+        self.idleTimerGuard = idleTimerGuard
+    }
+
+    deinit {
+        let token = idleTimerToken
+        let timerGuard = idleTimerGuard
+        Task { @MainActor in
+            timerGuard.release(token: token)
+        }
+    }
+
+    var shouldPreventIdleSleep: Bool {
+        hasActivePlaybackSession && isReady && !isPaused && !didReachEOF && errorMessage == nil
+    }
+
+    private func syncIdleTimer() {
+        idleTimerGuard.setPreventSleep(shouldPreventIdleSleep, token: idleTimerToken)
+    }
 
     /// 通过轻量锁保护底层 mpv 句柄，杜绝后台事件循环调用 `DispatchQueue.main.sync` 导致死锁。
     private let handleLock = NSLock()
@@ -237,6 +271,7 @@ final class LocalMPVPlayerController: ObservableObject {
         handleLock.lock()
         _mpv = handle
         handleLock.unlock()
+        hasActivePlaybackSession = true
 
         // 在后台专用队列初始化音频会话与 libmpv、注册 atpsmb:// 直连流并下发 loadfile，避免主线程卡顿或与 MoltenVK 互锁
         let rawHandle = UInt(bitPattern: handle)
@@ -301,6 +336,7 @@ final class LocalMPVPlayerController: ObservableObject {
                 self.handleLock.unlock()
                 mpv_terminate_destroy(h)
                 Task { @MainActor [weak self] in
+                    self?.hasActivePlaybackSession = false
                     self?.errorMessage = "本地播放器启动失败（错误码 \(initStatus)）"
                 }
                 return
@@ -438,6 +474,7 @@ final class LocalMPVPlayerController: ObservableObject {
     }
 
     func handleBackground() {
+        isPaused = true
         setPaused(true)
         mpvQueue.async { [weak self] in
             guard let self, let h = self.currentHandle() else { return }
@@ -448,11 +485,16 @@ final class LocalMPVPlayerController: ObservableObject {
     func handleForeground() {
         mpvQueue.async { [weak self] in
             guard let self, let h = self.currentHandle() else { return }
+            self.configureAudioSession()
             mpv_set_property_string(h, "vid", "auto")
         }
     }
 
     func shutdown() {
+        hasActivePlaybackSession = false
+        isReady = false
+        idleTimerGuard.release(token: idleTimerToken)
+
         handleLock.lock()
         if _isShuttingDown {
             handleLock.unlock()
@@ -567,6 +609,7 @@ final class LocalMPVPlayerController: ObservableObject {
     }
 
     private func onFileLoaded() {
+        guard hasActivePlaybackSession else { return }
         let elapsedMs = Int(Date().timeIntervalSince(startTimestamp) * 1000)
         logger.notice("LocalMPV FILE_LOADED in \(elapsedMs)ms")
         isReady = true
@@ -784,9 +827,12 @@ final class LocalMPVPlayerController: ObservableObject {
             if isBuffering && isReady && value > 0.05 {
                 isBuffering = false
             }
-            if Date().timeIntervalSince(lastSavedTick) >= 5 && duration > 10 {
+            if Date().timeIntervalSince(lastSavedTick) >= 5 {
                 lastSavedTick = Date()
-                onProgressSample?(value, duration)
+                syncIdleTimer()
+                if duration > 10 {
+                    onProgressSample?(value, duration)
+                }
             }
         case "duration":
             duration = value

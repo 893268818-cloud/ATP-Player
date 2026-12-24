@@ -288,6 +288,7 @@ struct SearchScreen: View {
         let attempt: Int
     }
 
+    @ObservedObject private var searchHistory = OnlineSearchHistoryStore.shared
     @State private var keyboard = Keyboard.letters
     @State private var text = ""
     @State private var syllable = ""
@@ -297,6 +298,8 @@ struct SearchScreen: View {
     @State private var englishOnly = false
     @State private var trending: [CatalogTitle] = []
     @State private var suggestions: [String] = []
+    @State private var liveTitles: [CatalogTitle] = []
+    @State private var isLoadingLive = false
     @State private var failure: String?
     @State private var showsSystemKeyboard = false
     @FocusState private var focusedLetter: String?
@@ -359,6 +362,8 @@ struct SearchScreen: View {
             await updateSuggestions(draft, online: true)
         }
         .task {
+            let userTitles = recentHistory.map(\.title) + OnlineFavoritesStore.shared.items.map(\.title)
+            await KekeCatalog.shared.rememberUserTitles(userTitles)
             async let indexPrep: Void = KekeCatalog.shared.prepareSearchIndex()
             async let hot = KekeCatalog.shared.hotTitlesForSearch()
             let (_, loadedHot) = await (indexPrep, hot)
@@ -630,6 +635,39 @@ struct SearchScreen: View {
                 }
                 .buttonStyle(TVPillStyle(compact: true))
                 .focusEffectDisabled()
+
+                if !hasDraft && !searchHistory.queries.isEmpty {
+                    HStack(spacing: 10) {
+                        Text("最近搜索")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(TVTheme.secondaryText)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(searchHistory.queries, id: \.self) { term in
+                                    Button(term) { choose(term) }
+                                        .buttonStyle(TVPillStyle(compact: true))
+                                        .focusEffectDisabled()
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                searchHistory.remove(term)
+                                            } label: {
+                                                Label("删除这条记录", systemImage: "trash")
+                                            }
+                                            Button(role: .destructive) {
+                                                searchHistory.clearAll()
+                                            } label: {
+                                                Label("清空搜索记录", systemImage: "xmark.circle")
+                                            }
+                                        }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 4)
+                        }
+                        .horizontalEdgeFade(width: 28)
+                    }
+                    .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 14)
             .focusSection()
@@ -639,47 +677,117 @@ struct SearchScreen: View {
     @ViewBuilder
     private var rightStageBody: some View {
         if request == nil {
-            if hasDraft && !suggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("片名联想")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(TVTheme.primaryText.opacity(0.92))
-                        .padding(.horizontal, 14)
-                        .accessibilityAddTraits(.isHeader)
-                    VStack(spacing: 8) {
-                        ForEach(suggestions, id: \.self) { name in
-                            Button {
-                                choose(name)
-                            } label: {
-                                SearchSuggestionRow(title: name)
+            if hasDraft && (!liveTitles.isEmpty || !suggestions.isEmpty) {
+                VStack(alignment: .leading, spacing: 20) {
+                    if !suggestions.isEmpty {
+                        if liveTitles.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                HStack(spacing: 12) {
+                                    Text("片名联想")
+                                        .font(.system(size: 26, weight: .bold))
+                                        .foregroundStyle(TVTheme.primaryText.opacity(0.92))
+                                        .accessibilityAddTraits(.isHeader)
+                                    if isLoadingLive {
+                                        ProgressView()
+                                            .scaleEffect(0.7)
+                                            .tint(TVTheme.accent)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                VStack(spacing: 8) {
+                                    ForEach(suggestions.prefix(8), id: \.self) { name in
+                                        Button {
+                                            choose(name)
+                                        } label: {
+                                            SearchSuggestionRow(title: name)
+                                        }
+                                        .buttonStyle(UnstyledButtonStyle())
+                                        .focusEffectDisabled()
+                                        .accessibilityIdentifier("search-suggestion-\(name)")
+                                    }
+                                }
+                                .padding(.horizontal, 14)
                             }
-                            .buttonStyle(UnstyledButtonStyle())
-                            .focusEffectDisabled()
-                            .accessibilityIdentifier("search-suggestion-\(name)")
+                            .focusSection()
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 12) {
+                                    Text("片名联想")
+                                        .font(.system(size: 24, weight: .bold))
+                                        .foregroundStyle(TVTheme.primaryText.opacity(0.90))
+                                        .accessibilityAddTraits(.isHeader)
+                                    if isLoadingLive {
+                                        ProgressView()
+                                            .scaleEffect(0.68)
+                                            .tint(TVTheme.accent)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 12) {
+                                        ForEach(suggestions, id: \.self) { name in
+                                            Button(name) {
+                                                choose(name)
+                                            }
+                                            .buttonStyle(TVPillStyle(compact: true))
+                                            .focusEffectDisabled()
+                                            .accessibilityIdentifier("search-suggestion-\(name)")
+                                        }
+                                    }
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 14)
+                                }
+                                .scrollClipDisabled()
+                                .horizontalEdgeFade(width: 28)
+                            }
+                            .focusSection()
                         }
                     }
-                    .padding(.horizontal, 14)
+
+                    if !liveTitles.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text("实时匹配")
+                                    .font(.system(size: 26, weight: .bold))
+                                    .foregroundStyle(TVTheme.primaryText.opacity(0.92))
+                                    .accessibilityAddTraits(.isHeader)
+                                Text("点击封面直接打开详情")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(TVTheme.secondaryText)
+                            }
+                            .padding(.horizontal, 14)
+                            PosterGrid(titles: Array(liveTitles.prefix(12)), columnCount: 4, titleLines: 2)
+                        }
+                    }
                 }
-                .focusSection()
             } else if hasDraft && !query.isEmpty && syllable.isEmpty {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("直接在线搜索")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(TVTheme.primaryText.opacity(0.92))
-                    Button {
-                        submit(query)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 24, weight: .bold))
-                            Text("搜索「\(query)」")
+                    if isLoadingLive {
+                        HStack(spacing: 14) {
+                            ProgressView().tint(TVTheme.accent)
+                            Text("正在智能联想并检索「\(query)」…")
+                                .font(.system(size: 25, weight: .medium))
+                                .foregroundStyle(TVTheme.secondaryText)
                         }
+                    } else {
+                        Text("直接在线搜索")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(TVTheme.primaryText.opacity(0.92))
+                        Button {
+                            submit(query)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 24, weight: .bold))
+                                Text("搜索「\(query)」")
+                            }
+                        }
+                        .buttonStyle(TVPillStyle(primary: true))
+                        .focusEffectDisabled()
+                        Text("暂未命中联想词，可直接发起全网片源检索。")
+                            .font(.system(size: 23))
+                            .foregroundStyle(TVTheme.secondaryText)
                     }
-                    .buttonStyle(TVPillStyle(primary: true))
-                    .focusEffectDisabled()
-                    Text("未在本地片名库找到联想词，可直接发起在线检索。")
-                        .font(.system(size: 23))
-                        .foregroundStyle(TVTheme.secondaryText)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
@@ -774,6 +882,7 @@ struct SearchScreen: View {
 
     private func submit(_ query: String) {
         guard !query.isEmpty else { return }
+        searchHistory.record(query)
         titles = nil
         englishOnly = false
         failure = nil
@@ -788,16 +897,33 @@ struct SearchScreen: View {
 
     private func updateSuggestions(_ input: SearchDraft, online: Bool) async {
         let catalog = KekeCatalog.shared
-        let local = await catalog.suggestions(input)
+        let local = await catalog.localLiveMatches(input)
         guard !Task.isCancelled, draft == input, request == nil else { return }
-        suggestions = online ? local : TitleSearchIndex.mergeSuggestions(suggestions, local)
-        guard online, input.remoteQuery != nil, local.count < 6 else { return }
+        suggestions = online ? local.suggestions : TitleSearchIndex.mergeSuggestions(suggestions, local.suggestions)
+        if online || liveTitles.isEmpty {
+            liveTitles = local.titles
+        }
+        guard online else { return }
+        let shouldQueryOnline = await catalog.canResolveOnlineLive(input)
+        guard shouldQueryOnline else {
+            isLoadingLive = false
+            return
+        }
+        isLoadingLive = true
+        defer {
+            if draft == input {
+                isLoadingLive = false
+            }
+        }
         do {
-            try await Task.sleep(for: .milliseconds(450))
+            try await Task.sleep(for: .milliseconds(320))
             guard draft == input, request == nil else { return }
-            let remote = await catalog.onlineSuggestions(input)
+            let remote = await catalog.onlineLiveLookup(input)
             guard !Task.isCancelled, draft == input, request == nil else { return }
-            suggestions = TitleSearchIndex.mergeSuggestions(suggestions, remote)
+            suggestions = TitleSearchIndex.mergeSuggestions(remote.suggestions, local.suggestions)
+            if !remote.titles.isEmpty {
+                liveTitles = remote.titles
+            }
         } catch {
             return
         }
@@ -1081,10 +1207,11 @@ private struct PosterGrid: View {
     }
 }
 
-private struct PosterCard: View {
+struct PosterCard: View {
     let title: CatalogTitle
     let titleLines: Int
     var titleSize: CGFloat = 26
+    var isFavoritedBadge: Bool = false
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1126,6 +1253,22 @@ private struct PosterCard: View {
                         }
                         .padding(10)
                         .accessibilityLabel("豆瓣评分 \(rating, specifier: "%.1f") 分，片源提供")
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if isFavoritedBadge {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(TVTheme.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(TVTheme.accent.opacity(0.36), lineWidth: 0.8)
+                            }
+                            .padding(10)
+                            .accessibilityLabel("已收藏")
                     }
                 }
                 .background {

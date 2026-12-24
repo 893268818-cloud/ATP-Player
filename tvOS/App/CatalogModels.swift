@@ -291,6 +291,61 @@ struct CatalogDetail: Sendable {
         }
         return PlaybackRequest(episode: episode, automatic: manualLineID == nil, candidates: candidates)
     }
+
+    /// 按手动指定线路或默认线路顺序定位下一集；自动选线时若主线路未收录当前集，再回退检查备用线路。
+    /// 若某条线路按倒序排列（如第20集…第1集），自动按倒序向前推进，确保始终连播下一集而非上一集。
+    func nextEpisode(after current: Episode, manualLineID: Int?) -> Episode? {
+        func isDescendingOrder(_ episodes: [Episode]) -> Bool {
+            let numbers = episodes.compactMap(\.parsedEpisodeNumber)
+            guard numbers.count >= 2, numbers.count * 2 >= episodes.count,
+                  let first = numbers.first, let last = numbers.last, first > last else {
+                return false
+            }
+            var descendingPairs = 0
+            for i in 1..<numbers.count where numbers[i - 1] > numbers[i] {
+                descendingPairs += 1
+            }
+            return descendingPairs * 2 >= (numbers.count - 1)
+        }
+
+        func next(in line: PlaybackLine) -> (matched: Bool, episode: Episode?) {
+            let step = isDescendingOrder(line.episodes) ? -1 : 1
+            func neighbor(at idx: Int) -> Episode? {
+                let nextIdx = idx + step
+                guard nextIdx >= 0, nextIdx < line.episodes.count else { return nil }
+                return line.episodes[nextIdx]
+            }
+            if let idx = line.episodes.firstIndex(where: { $0.id == current.id }) {
+                return (true, neighbor(at: idx))
+            }
+            let targetName = current.matchingName
+            let matches = line.episodes.indices.filter { line.episodes[$0].matchingName == targetName }
+            if matches.count == 1, let idx = matches.first {
+                return (true, neighbor(at: idx))
+            }
+            return (false, nil)
+        }
+
+        if let manualLineID {
+            guard let line = lines.first(where: { $0.id == manualLineID }) else { return nil }
+            let result = next(in: line)
+            return result.matched ? result.episode : nil
+        }
+
+        if let primary = lines.first {
+            let result = next(in: primary)
+            if result.matched {
+                return result.episode
+            }
+        }
+        for line in lines.dropFirst() {
+            let result = next(in: line)
+            if result.matched {
+                return result.episode
+            }
+        }
+        return nil
+    }
 }
 
 struct PlaybackCandidate: Sendable {
@@ -307,14 +362,21 @@ struct PlaybackRequest: Identifiable, Sendable {
 }
 
 extension Episode {
-    var matchingName: String {
+    var parsedEpisodeNumber: Int? {
         let label = name.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let number = label.replacingOccurrences(
-            of: #"^(?:第\s*|ep(?:isode)?\s*)?([0-9]{1,4})(?:\s*[集话話])?$"#,
+            of: #"^(?:第\s*|ep(?:isode)?\s*)?([0-9]{1,4})(?:\s*[集话話](?:\s*(?:完结|大结局|终|完|全))?)?$"#,
             with: "$1", options: .regularExpression
         )
-        if let episode = Int(number), episode > 0 { return "number:\(episode)" }
+        if let episode = Int(number), episode > 0 { return episode }
+        return nil
+    }
+
+    var matchingName: String {
+        if let episode = parsedEpisodeNumber { return "number:\(episode)" }
+        let label = name.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return "name:\(label)"
     }
 }
@@ -329,6 +391,11 @@ struct PlaybackHistoryEntry: Codable, Hashable, Identifiable {
     /// 同一影片只保留最近观看的一集，切集或换线都不产生重复条目。
     static func recording(_ entry: Self, in history: [Self]) -> [Self] {
         Array(merged([entry] + history).prefix(60))
+    }
+
+    /// 移除单条影片观影记录。
+    static func removing(titleID: Int, from history: [Self]) -> [Self] {
+        history.filter { $0.title.id != titleID }
     }
 
     /// 兼容旧版本已保存的同剧多集记录：按剧集合并，保留最新观看的那一集并按时间倒序排列。

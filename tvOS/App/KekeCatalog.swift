@@ -44,7 +44,25 @@ actor KekeCatalog {
         return Array((await movies + series).filter { seen.insert($0.id).inserted }.prefix(12))
     }
 
-    private func hotShelf(for channel: Channel) async -> [CatalogTitle] {
+    /// 供线上「首页」一次性复用首页热播缓存，输出电影/电视剧/动漫/综艺纪录四个货架。
+    func homeShelves() async -> [(channel: Channel, title: String, items: [CatalogTitle])] {
+        async let movies = hotShelf(for: .movies)
+        async let series = hotShelf(for: .series)
+        async let animation = hotShelf(for: .animation)
+        async let variety = hotShelf(for: .variety)
+        let fetched: [(Channel, String, [CatalogTitle])] = [
+            (.movies, "近期热门电影", await movies),
+            (.series, "近期热门剧集", await series),
+            (.animation, "热播动漫", await animation),
+            (.variety, "热播综艺纪录", await variety)
+        ]
+        for shelf in fetched where !shelf.2.isEmpty {
+            remember(shelf.2)
+        }
+        return fetched.filter { !$0.2.isEmpty }
+    }
+
+    func hotShelf(for channel: Channel) async -> [CatalogTitle] {
         let url = channel == .shorts ? Self.base.appending(path: "channel/6.html") : Self.base
         let cached = hotShelves[url]
         if let cached, cached.expires > .now { return cached.titles[channel] ?? [] }
@@ -63,10 +81,17 @@ actor KekeCatalog {
 
     func search(_ query: String) async throws -> [CatalogTitle] {
         restoreIndex()
-        let keyword = searchIndex.onlineQuery(query)
+        var keyword = searchIndex.onlineQuery(query)
         let wantsEnglish = SearchShortcut.prefersEnglish(query)
         let romanized = TitleSearchIndex.isRomanized(query)
         let cachedMatches = indexedMatches(query)
+
+        if romanized && keyword == query {
+            let resolved = await PinyinSuggestionResolver.shared.resolve(query)
+            if let best = resolved.first, !best.isEmpty {
+                keyword = best
+            }
+        }
 
         async let supplementalTask = EnglishSourceCatalog.shared.search(query, canonicalKeyword: keyword)
 
@@ -89,7 +114,11 @@ actor KekeCatalog {
         remember(mergedOnline)
 
         if romanized {
-            let combined = Self.mergeCatalogTitles(mergedOnline, supplemental: searchIndex.matches(query), preferEnglish: wantsEnglish)
+            var localHits = searchIndex.matches(query)
+            if keyword != query {
+                localHits = Self.mergeCatalogTitles(searchIndex.matches(keyword), supplemental: localHits, preferEnglish: wantsEnglish)
+            }
+            let combined = Self.mergeCatalogTitles(mergedOnline, supplemental: localHits, preferEnglish: wantsEnglish)
             if !combined.isEmpty {
                 return SearchResultSorter.sort(combined, query: keyword, preferEnglish: wantsEnglish)
             }
@@ -98,6 +127,11 @@ actor KekeCatalog {
         let combined = Self.mergeCatalogTitles(matchingNames + mergedOnline, supplemental: cachedMatches, preferEnglish: wantsEnglish)
         if combined.isEmpty, let onlineError { throw onlineError }
         return SearchResultSorter.sort(combined, query: keyword, preferEnglish: wantsEnglish)
+    }
+
+    func rememberUserTitles(_ titles: [CatalogTitle]) {
+        guard !titles.isEmpty else { return }
+        remember(titles)
     }
 
     func indexedMatches(_ query: String) -> [CatalogTitle] {
@@ -110,12 +144,84 @@ actor KekeCatalog {
         return searchIndex.suggestions(draft)
     }
 
+    /// 0ms 本地即时联想 + 匹配海报（支持首字母缩写直接关联已缓存的各季海报并按季序排列）。
+    func localLiveMatches(_ draft: SearchDraft) -> (suggestions: [String], titles: [CatalogTitle]) {
+        restoreIndex()
+        let suggestions = searchIndex.suggestions(draft)
+        guard draft.syllable.isEmpty, !draft.text.isEmpty else {
+            return (suggestions, [])
+        }
+        let canonical = searchIndex.onlineQuery(draft.text)
+        let wantsEnglish = SearchShortcut.prefersEnglish(draft.text)
+        var matched = searchIndex.matches(draft.text)
+        if canonical != draft.text {
+            matched = Self.mergeCatalogTitles(searchIndex.matches(canonical), supplemental: matched, preferEnglish: wantsEnglish)
+            matched = SearchResultSorter.sort(matched, query: canonical, preferEnglish: wantsEnglish)
+        }
+        return (suggestions, Array(matched.prefix(16)))
+    }
+
+    func canResolveOnlineLive(_ draft: SearchDraft) -> Bool {
+        restoreIndex()
+        if draft.remoteQuery != nil { return true }
+        guard draft.syllable.isEmpty, draft.text.count >= 2 else { return false }
+        return searchIndex.onlineQuery(draft.text) != draft.text
+    }
+
+    /// 在线实时联想与直达海报检索：
+    /// 1. 拼音首字母先经本地索引与多平台影视拼音解析器还原精准中文片名（如 `lmr` → `猎魔人`、`blhdjc` → `白莲花度假村`）；
+    /// 2. 立即拉取片源第 1 页并按 `SearchResultSorter` 排齐主系列各季（第一季/第二季/第三季/第四季置顶），
+    ///    同步返回联想词与可直接点进详情页的海报列表。
+    func onlineLiveLookup(_ draft: SearchDraft) async -> (suggestions: [String], titles: [CatalogTitle]) {
+        restoreIndex()
+        guard draft.syllable.isEmpty, !draft.text.isEmpty else { return ([], []) }
+        let query = SearchShortcut.canonicalQuery(draft.text)
+        let romanized = TitleSearchIndex.isRomanized(query)
+        let wantsEnglish = SearchShortcut.prefersEnglish(query)
+        let localKeyword = searchIndex.onlineQuery(query)
+
+        var pinyinCandidates: [String] = []
+        var keyword = localKeyword
+        if romanized {
+            if localKeyword == query {
+                pinyinCandidates = await PinyinSuggestionResolver.shared.resolve(query)
+                if let best = pinyinCandidates.first, !best.isEmpty {
+                    keyword = best
+                }
+            } else {
+                pinyinCandidates = [localKeyword]
+            }
+        }
+        guard !Task.isCancelled else { return ([], []) }
+
+        var fetched: [CatalogTitle] = []
+        if let pageTitles = try? await onlineSearch(keyword, supplement: false), !Task.isCancelled {
+            fetched = pageTitles
+            remember(pageTitles)
+        }
+        guard !Task.isCancelled else { return ([], []) }
+
+        var combined = fetched
+        let indexedByKeyword = searchIndex.matches(keyword)
+        combined = Self.mergeCatalogTitles(combined, supplemental: indexedByKeyword, preferEnglish: wantsEnglish)
+        if keyword != query {
+            combined = Self.mergeCatalogTitles(combined, supplemental: searchIndex.matches(query), preferEnglish: wantsEnglish)
+        }
+
+        let sortedTitles = SearchResultSorter.sort(combined, query: keyword, preferEnglish: wantsEnglish)
+        let titleNames = sortedTitles.prefix(10).map(\.name)
+        let leadKeywords: [String]
+        if romanized {
+            leadKeywords = pinyinCandidates
+        } else {
+            leadKeywords = []
+        }
+        let mergedSuggestions = TitleSearchIndex.mergeSuggestions(leadKeywords, titleNames, limit: 10)
+        return (mergedSuggestions, Array(sortedTitles.prefix(16)))
+    }
+
     func onlineSuggestions(_ draft: SearchDraft) async -> [String] {
-        guard let query = draft.remoteQuery else { return [] }
-        let keyword = searchIndex.onlineQuery(query)
-        guard let titles = try? await onlineSearch(keyword, supplement: false), !Task.isCancelled else { return [] }
-        remember(titles)
-        return searchIndex.matches(query).prefix(6).map(\.name)
+        await onlineLiveLookup(draft).suggestions
     }
 
     private static func namesMatch(_ name: String, keyword: String) -> Bool {

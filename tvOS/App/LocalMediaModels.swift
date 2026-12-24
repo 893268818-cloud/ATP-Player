@@ -517,6 +517,27 @@ struct LocalEpisodeItem: Codable, Identifiable, Hashable, Sendable {
         return "\(seasonText) · \(epText) - \(title)"
     }
 
+    /// 播放控制栏顶部标题：始终包含剧名与当前季/集信息，如「猎魔人 · 第3季 第4集」。
+    func playbackHeadline(mediaTitle: String, isSeriesLike: Bool) -> String {
+        if let partLabel, !partLabel.isEmpty {
+            return "\(mediaTitle) · \(partLabel)"
+        }
+        guard isSeriesLike else { return mediaTitle }
+        let seasonText = seasonNumber == 0 ? "特别篇" : "第\(seasonNumber)季"
+        let epText = "第\(episodeNumber)集"
+        let titleHasSeason = mediaTitle.range(
+            of: #"(?:第\s*[0-9一二三四五六七八九十百]+\s*季|S\d{1,2})\s*$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+        let base = titleHasSeason
+            ? "\(mediaTitle) · \(epText)"
+            : "\(mediaTitle) · \(seasonText) \(epText)"
+        if title.isEmpty || title == mediaTitle || title == epText {
+            return base
+        }
+        return "\(base) · \(title)"
+    }
+
     /// 卡片下方简洁标题，如「1. 万神殿」。
     var cardCaption: String {
         if let partLabel, !partLabel.isEmpty {

@@ -1,5 +1,6 @@
 import Darwin
 import SwiftUI
+import UIKit
 
 enum ProcessSignalProtection {
     /// 屏蔽 `SIGPIPE`：底层 `libsmb2`（AMSMB2）与 `libmpv`/`FFmpeg` 使用原生 BSD Socket（未设 `SO_NOSIGPIPE`），
@@ -15,6 +16,103 @@ enum ProcessSignalProtection {
         let current = unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
         let ignored = unsafeBitCast(SIG_IGN, to: Int.self)
         return current == ignored
+    }
+}
+
+/// 统一管理 tvOS 播放期防屏保与防休眠（`UIApplication.shared.isIdleTimerDisabled`）：
+/// - 本地 `libmpv`（Metal 直绘）不会自动通知系统正在播放视频，在线 `AVPlayer` 在切换线路或嵌入 SwiftUI 视图时也可能丢失闲置抑制；
+/// - 使用独立会话 token 计数，仅在前台激活且至少有一个播放会话处于「正在播放」时关闭系统闲置计时器；
+/// - 暂停、播完、报错、退回后台或离开播放页时立即恢复，既防止观影中误入屏保，也避免暂停画面长期常亮烧屏。
+@MainActor
+final class PlaybackIdleTimerGuard {
+    static let shared = PlaybackIdleTimerGuard()
+
+    private let notificationCenter: NotificationCenter
+    private let readIdleTimerDisabled: () -> Bool
+    private let applyIdleTimerDisabled: (Bool) -> Void
+    private var activeTokens: Set<UUID> = []
+    private var isAppActive: Bool
+    private var observers: [NSObjectProtocol] = []
+
+    private(set) var isCurrentlyDisabled: Bool = false
+
+    init(
+        notificationCenter: NotificationCenter = .default,
+        initiallyActive: Bool = true,
+        readIdleTimerDisabled: @escaping () -> Bool = {
+            UIApplication.shared.isIdleTimerDisabled
+        },
+        applyIdleTimerDisabled: @escaping (Bool) -> Void = { disabled in
+            UIApplication.shared.isIdleTimerDisabled = disabled
+        }
+    ) {
+        self.notificationCenter = notificationCenter
+        self.isAppActive = initiallyActive
+        self.readIdleTimerDisabled = readIdleTimerDisabled
+        self.applyIdleTimerDisabled = applyIdleTimerDisabled
+
+        observers.append(notificationCenter.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setAppActive(false)
+            }
+        })
+        observers.append(notificationCenter.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setAppActive(false)
+            }
+        })
+        observers.append(notificationCenter.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setAppActive(true)
+            }
+        })
+    }
+
+    deinit {
+        for observer in observers {
+            notificationCenter.removeObserver(observer)
+        }
+    }
+
+    func setPreventSleep(_ prevent: Bool, token: UUID) {
+        if prevent {
+            activeTokens.insert(token)
+        } else {
+            activeTokens.remove(token)
+        }
+        sync(forceReapply: false)
+    }
+
+    func release(token: UUID) {
+        activeTokens.remove(token)
+        sync(forceReapply: false)
+    }
+
+    private func setAppActive(_ active: Bool) {
+        let becameActive = active && !isAppActive
+        isAppActive = active
+        // 回到前台且仍处于播放状态时强制重申一次，确保系统重新抑制屏保计时
+        sync(forceReapply: becameActive && !activeTokens.isEmpty)
+    }
+
+    private func sync(forceReapply: Bool) {
+        let target = isAppActive && !activeTokens.isEmpty
+        if forceReapply || target != isCurrentlyDisabled || target != readIdleTimerDisabled() {
+            isCurrentlyDisabled = target
+            applyIdleTimerDisabled(target)
+        }
     }
 }
 
@@ -313,11 +411,11 @@ private struct TVNavTabFace<Content: View>: View {
             : (selected ? TVTheme.primaryText : TVTheme.primaryText.opacity(0.60))
 
         label
-            .font(.system(size: 29, weight: focused || selected ? .semibold : .medium))
+            .font(.system(size: 27, weight: focused || selected ? .semibold : .medium))
             .lineLimit(1)
             .foregroundStyle(fg)
-            .padding(.horizontal, 26)
-            .frame(minHeight: 58)
+            .padding(.horizontal, 20)
+            .frame(minHeight: 56)
             .background {
                 if focused {
                     Capsule(style: .continuous)
@@ -393,8 +491,10 @@ private struct TVControlFace<Content: View>: View {
 
 private struct ATPTVHome: View {
     private enum OnlineTab: Hashable {
+        case home
         case channel(Channel)
         case search
+        case favorites
         case history
     }
 
@@ -410,7 +510,7 @@ private struct ATPTVHome: View {
 
     @StateObject private var localCoordinator = LocalLibraryCoordinator.shared
     @State private var navPath = NavigationPath()
-    @State private var onlineTab = OnlineTab.channel(.movies)
+    @State private var onlineTab = OnlineTab.home
     @State private var localTab = LocalTab.home
     @State private var showNASManager = false
     @State private var rematchItem: LocalMediaItem?
@@ -552,7 +652,14 @@ private struct ATPTVHome: View {
                     }
                 }
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Button("首页") {
+                        onlineTab = .home
+                    }
+                    .buttonStyle(TVNavTabStyle(selected: onlineTab == .home))
+                    .focused($focusedTopBar, equals: .onlineTab(.home))
+                    .accessibilityIdentifier("online-tab-home")
+
                     ForEach(Channel.allCases) { channel in
                         Button(channel.title) {
                             onlineTab = .channel(channel)
@@ -567,6 +674,15 @@ private struct ATPTVHome: View {
                     }
                     .buttonStyle(TVNavTabStyle(selected: onlineTab == .search))
                     .focused($focusedTopBar, equals: .onlineTab(.search))
+
+                    Button {
+                        onlineTab = .favorites
+                    } label: {
+                        Label("收藏", systemImage: "bookmark")
+                    }
+                    .buttonStyle(TVNavTabStyle(selected: onlineTab == .favorites))
+                    .focused($focusedTopBar, equals: .onlineTab(.favorites))
+                    .accessibilityIdentifier("online-tab-favorites")
 
                     Button {
                         onlineTab = .history
@@ -672,13 +788,27 @@ private struct ATPTVHome: View {
             }
         } else {
             switch onlineTab {
+            case .home:
+                OnlineHomeScreen(
+                    history: history,
+                    onOpenChannel: { channel in onlineTab = .channel(channel) },
+                    onOpenFavorites: { onlineTab = .favorites },
+                    onOpenHistory: { onlineTab = .history },
+                    onRemoveHistory: removeHistoryEntry
+                )
             case .channel(let channel):
                 BrowseScreen(channel: channel)
                     .id(channel)
             case .search:
                 SearchScreen(recentHistory: history)
+            case .favorites:
+                OnlineFavoritesScreen()
             case .history:
-                PlaybackHistoryScreen(entries: history, clearHistory: clearHistory)
+                PlaybackHistoryScreen(
+                    entries: history,
+                    removeEntry: removeHistoryEntry,
+                    clearHistory: clearHistory
+                )
             }
         }
     }
@@ -686,6 +816,13 @@ private struct ATPTVHome: View {
     private func recordPlayback(_ title: CatalogTitle, _ episode: Episode) {
         let entry = PlaybackHistoryEntry(title: title, episode: episode, playedAt: .now)
         let updated = PlaybackHistoryEntry.recording(entry, in: history)
+        if let data = try? JSONEncoder().encode(updated) {
+            historyData = data
+        }
+    }
+
+    private func removeHistoryEntry(_ titleID: Int) {
+        let updated = PlaybackHistoryEntry.removing(titleID: titleID, from: history)
         if let data = try? JSONEncoder().encode(updated) {
             historyData = data
         }
@@ -699,8 +836,10 @@ private struct ATPTVHome: View {
 
 private struct PlaybackHistoryScreen: View {
     let entries: [PlaybackHistoryEntry]
+    let removeEntry: (Int) -> Void
     let clearHistory: () -> Void
     @ObservedObject private var watchStore = OnlineWatchStore.shared
+    @ObservedObject private var favoritesStore = OnlineFavoritesStore.shared
     @FocusState private var highlightedEntry: String?
     @State private var lastEntry: String?
     @State private var confirmClear = false
@@ -759,11 +898,26 @@ private struct PlaybackHistoryScreen: View {
                                             }
                                             .buttonStyle(UnstyledButtonStyle())
                                             .focusEffectDisabled()
+                                            .contextMenu {
+                                                let isFav = favoritesStore.isFavorited(titleID: item.entry.title.id)
+                                                Button {
+                                                    favoritesStore.toggle(title: item.entry.title, note: item.entry.episode.name)
+                                                } label: {
+                                                    Label(isFav ? "取消收藏" : "加入收藏", systemImage: isFav ? "bookmark.slash" : "bookmark")
+                                                }
+                                                Button(role: .destructive) {
+                                                    removeEntry(item.entry.title.id)
+                                                } label: {
+                                                    Label("移除此条记录", systemImage: "trash")
+                                                }
+                                            }
                                         }
                                     }
                                     .padding(.vertical, 14)
-                                    .padding(.horizontal, 10)
+                                    .padding(.horizontal, TVTheme.pageInset + 14)
                                 }
+                                .horizontalEdgeFade(width: 44)
+                                .padding(.horizontal, -(TVTheme.pageInset + 14))
                                 .focusSection()
                             }
                         }
@@ -786,6 +940,19 @@ private struct PlaybackHistoryScreen: View {
                                     .buttonStyle(UnstyledButtonStyle())
                                     .focusEffectDisabled()
                                     .focused($highlightedEntry, equals: entry.id)
+                                    .contextMenu {
+                                        let isFav = favoritesStore.isFavorited(titleID: entry.title.id)
+                                        Button {
+                                            favoritesStore.toggle(title: entry.title, note: entry.episode.name)
+                                        } label: {
+                                            Label(isFav ? "取消收藏" : "加入收藏", systemImage: isFav ? "bookmark.slash" : "bookmark")
+                                        }
+                                        Button(role: .destructive) {
+                                            removeEntry(entry.title.id)
+                                        } label: {
+                                            Label("移除此条记录", systemImage: "trash")
+                                        }
+                                    }
                                 }
                             }
                             .padding(.vertical, 16)
@@ -811,34 +978,76 @@ private struct PlaybackHistoryScreen: View {
     }
 }
 
-private struct OnlineContinueCard: View {
+struct OnlineContinueCard: View {
     let entry: PlaybackHistoryEntry
-    let state: LocalWatchState
+    let state: LocalWatchState?
+    @State private var backdropURL: URL?
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var subtitleText: String {
+        if let state, state.isWatched {
+            return "\(entry.episode.name) · 已看完"
+        }
+        if let state, state.isInProgress {
+            return "\(entry.episode.name) · 继续 \(state.formattedResumeTime)"
+        }
+        return "\(entry.episode.name) · 上次观看"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LandscapeArtworkView(url: entry.title.poster, fallbackSymbol: "play.rectangle")
+            Color.clear
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .frame(width: 440)
+                .overlay {
+                    TVArtworkImage(
+                        url: backdropURL ?? entry.title.poster,
+                        contentMode: .fill,
+                        alignment: backdropURL != nil ? .center : .top,
+                        maxPixelSize: 560
+                    ) {
+                        LinearGradient(
+                            colors: [Color(red: 0.118, green: 0.122, blue: 0.136), Color(red: 0.058, green: 0.060, blue: 0.070)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+                }
+                .overlay {
+                    Circle()
+                        .fill(focused ? TVTheme.accent.opacity(0.92) : Color.black.opacity(0.46))
+                        .frame(width: 58, height: 58)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(focused ? TVTheme.accentInk : Color.white.opacity(0.92))
+                                .offset(x: 2)
+                        }
+                        .overlay {
+                            Circle().strokeBorder(Color.white.opacity(focused ? 0.0 : 0.28), lineWidth: 1)
+                        }
+                }
                 .overlay(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, Color.black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, Color.black.opacity(0.76)], startPoint: .center, endPoint: .bottom)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if let rem = state.remainingMinutes {
+                    if let rem = state?.remainingMinutes {
                         Text("剩余 \(rem) 分钟")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(TVTheme.primaryText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.68), in: Capsule())
+                            .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
                             .padding(.leading, 14)
                             .padding(.bottom, 16)
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    TVProgressBar(progress: state.progressFraction, height: 5, capsule: false)
+                    if let progress = state?.progressFraction, progress > 0.01, state?.isWatched != true {
+                        TVProgressBar(progress: progress, height: 5, capsule: false)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .background {
@@ -862,7 +1071,7 @@ private struct OnlineContinueCard: View {
             )
             .frame(height: 30)
             TVMarqueeText(
-                text: "\(entry.episode.name) · 继续 \(state.formattedResumeTime)",
+                text: subtitleText,
                 fontSize: 19,
                 weight: .regular,
                 color: UIColor(white: 0.67, alpha: 1),
@@ -874,6 +1083,20 @@ private struct OnlineContinueCard: View {
         .scaleEffect(focused && !reduceMotion ? 1.05 : 1.0)
         .zIndex(focused ? 1 : 0)
         .animation(.spring(response: 0.16, dampingFraction: 0.86), value: focused)
+        .task(id: entry.title.id) {
+            if let cached = await OnlineMetadataEnricher.shared.cached(titleID: entry.title.id)?.backdropURL {
+                backdropURL = cached
+                return
+            }
+            let meta = await OnlineMetadataEnricher.shared.enrich(
+                title: entry.title,
+                detail: nil,
+                tmdbKeyOverride: LocalLibraryCoordinator.shared.durable.tmdbKeyOverride
+            )
+            if let url = meta?.backdropURL, !Task.isCancelled {
+                backdropURL = url
+            }
+        }
     }
 }
 

@@ -14,6 +14,7 @@ struct LocalPlaybackScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var player = LocalMPVPlayerController()
+    @ObservedObject private var playbackPrefs = TVPlaybackPreferences.shared
 
     @State private var streamURL: URL?
     @State private var streamToken: String?
@@ -29,6 +30,9 @@ struct LocalPlaybackScreen: View {
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var commitSeekTask: Task<Void, Never>?
     @State private var subtitleStageTask: Task<Void, Never>?
+    @State private var autoNextCountdown: Int?
+    @State private var autoNextTask: Task<Void, Never>?
+    @State private var autoNextCancelledForEpisode = false
 
     @FocusState private var focus: PlaybackFocus?
 
@@ -45,6 +49,7 @@ struct LocalPlaybackScreen: View {
         case seekForward
         case audioMenu
         case subtitleMenu
+        case autoNextToggle
         case nextEpisode
         case audioTrack(Int)
         case subtitleOff
@@ -55,6 +60,7 @@ struct LocalPlaybackScreen: View {
         case subDelayPlus
         case subDelayPlus2
         case promptNext
+        case cancelAutoNext
     }
 
     private var hasFatalError: Bool {
@@ -62,17 +68,22 @@ struct LocalPlaybackScreen: View {
     }
 
     private var isHUDShown: Bool {
-        !hasFatalError && (hudVisible || scrubPreviewTime != nil || player.isPaused)
+        !hasFatalError && autoNextCountdown == nil && (hudVisible || scrubPreviewTime != nil || player.isPaused)
     }
 
     private var nextEpisode: LocalEpisodeItem? {
         coordinator.nextEpisode(after: currentEpisode, in: item)
     }
 
-    private var shouldPromptNextEpisode: Bool {
-        guard nextEpisode != nil, player.duration > 120 else { return false }
-        let remaining = player.duration - player.currentTime
-        return player.didReachEOF || (remaining > 0 && remaining <= 90)
+    private var nextPromptState: AutoPlayNextPolicy.LocalNextEpisodePromptState {
+        AutoPlayNextPolicy.localPromptState(
+            hasNextEpisode: nextEpisode != nil,
+            didReachEOF: player.didReachEOF,
+            autoPlayEnabled: playbackPrefs.autoPlayNextEpisode,
+            autoNextCancelled: autoNextCancelledForEpisode,
+            currentTime: player.currentTime,
+            duration: player.duration
+        )
     }
 
     var body: some View {
@@ -97,7 +108,7 @@ struct LocalPlaybackScreen: View {
             }
 
             // 控制栏隐藏时的独立全屏遥控器捕获层（与控制栏互斥兄弟节点，绝不抢夺控制栏按钮与进度条焦点）
-            if !isHUDShown && !hasFatalError {
+            if !isHUDShown && !hasFatalError && autoNextCountdown == nil {
                 hiddenRemoteCatcher
             }
 
@@ -111,7 +122,26 @@ struct LocalPlaybackScreen: View {
                     .transition(.opacity)
             }
 
-            if shouldPromptNextEpisode, !isHUDShown, let next = nextEpisode {
+            if let countdown = autoNextCountdown, let next = nextEpisode, !hasFatalError {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        AutoPlayNextCard(
+                            countdown: countdown,
+                            nextEpisodeLabel: next.cardCaption,
+                            focusBinding: $focus,
+                            playNowFocus: .promptNext,
+                            cancelFocus: .cancelAutoNext,
+                            onPlayNow: { switchToEpisode(next) },
+                            onCancel: { cancelAutoNextCountdown() }
+                        )
+                        .padding(.trailing, 80)
+                        .padding(.bottom, 64)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if nextPromptState == .manualPrompt, !isHUDShown, let next = nextEpisode {
                 nextEpisodePrompt(next)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -119,6 +149,10 @@ struct LocalPlaybackScreen: View {
         .defaultFocus($focus, .canvas)
         .onPlayPauseCommand {
             guard !hasFatalError else { return }
+            if autoNextCountdown != nil, let next = nextEpisode {
+                switchToEpisode(next)
+                return
+            }
             let willPause = !player.isPaused
             player.togglePause()
             if willPause {
@@ -138,7 +172,7 @@ struct LocalPlaybackScreen: View {
         .onChange(of: player.isPaused) { _, paused in
             if paused {
                 hideControlsTask?.cancel()
-                if !hudVisible && !hasFatalError {
+                if !hudVisible && !hasFatalError && autoNextCountdown == nil {
                     withAnimation(.easeOut(duration: 0.2)) { hudVisible = true }
                     focus = .playPause
                 }
@@ -147,10 +181,30 @@ struct LocalPlaybackScreen: View {
             }
         }
         .onChange(of: player.isReady) { _, ready in
-            if ready && !isHUDShown && focus == nil {
+            if ready && !isHUDShown && autoNextCountdown == nil && focus == nil {
                 focus = .canvas
             }
         }
+        .onChange(of: player.didReachEOF) { _, reachedEOF in
+            guard reachedEOF, let next = nextEpisode else { return }
+            if playbackPrefs.autoPlayNextEpisode && !autoNextCancelledForEpisode {
+                hideControlsTask?.cancel()
+                withAnimation(.easeOut(duration: 0.2)) {
+                    hudVisible = false
+                    activeDrawer = nil
+                    scrubPreviewTime = nil
+                }
+                startAutoNextCountdown(to: next)
+            } else if !isHUDShown {
+                focus = .promptNext
+            }
+        }
+        .onChange(of: playbackPrefs.autoPlayNextEpisode) { _, enabled in
+            if !enabled && autoNextCountdown != nil {
+                cancelAutoNextCountdown()
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: autoNextCountdown != nil)
         .task(id: currentEpisode.id) {
             await preparePlayback()
         }
@@ -257,7 +311,7 @@ struct LocalPlaybackScreen: View {
                 // 顶部片名、规格与快捷操作提示
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(currentEpisode.heroHeadline(mediaTitle: item.title, isSeriesLike: item.showsEpisodeStrip))
+                        Text(currentEpisode.playbackHeadline(mediaTitle: item.title, isSeriesLike: item.showsEpisodeStrip))
                             .font(.system(size: 34, weight: .bold))
                             .foregroundStyle(TVTheme.primaryText)
                             .shadow(color: Color.black.opacity(0.45), radius: 6, y: 2)
@@ -528,6 +582,20 @@ struct LocalPlaybackScreen: View {
             .buttonStyle(TVPillStyle(selected: activeDrawer == .subtitle, compact: true))
             .focused($focus, equals: .subtitleMenu)
 
+            if item.showsEpisodeStrip || nextEpisode != nil {
+                Button {
+                    playbackPrefs.autoPlayNextEpisode.toggle()
+                    scheduleAutoHideIfPlaying()
+                } label: {
+                    Label(
+                        playbackPrefs.autoPlayNextEpisode ? "连播 · 开" : "连播 · 关",
+                        systemImage: playbackPrefs.autoPlayNextEpisode ? "play.square.stack.fill" : "play.square.stack"
+                    )
+                }
+                .buttonStyle(TVPillStyle(selected: playbackPrefs.autoPlayNextEpisode, compact: true))
+                .focused($focus, equals: .autoNextToggle)
+            }
+
             if let next = nextEpisode {
                 Button {
                     switchToEpisode(next)
@@ -726,6 +794,7 @@ struct LocalPlaybackScreen: View {
         hudVisible = initialHUDVisibleForPreview
         activeDrawer = nil
         scrubPreviewTime = nil
+        autoNextCancelledForEpisode = false
 
         if initialHUDVisibleForPreview {
             focus = .scrubber
@@ -777,7 +846,48 @@ struct LocalPlaybackScreen: View {
         }
     }
 
+    private func startAutoNextCountdown(to next: LocalEpisodeItem) {
+        autoNextTask?.cancel()
+        autoNextCountdown = AutoPlayNextPolicy.countdownSeconds
+        DispatchQueue.main.async {
+            self.focus = .promptNext
+        }
+        autoNextTask = Task { @MainActor in
+            var remaining = AutoPlayNextPolicy.countdownSeconds
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                guard playbackPrefs.autoPlayNextEpisode, !autoNextCancelledForEpisode else {
+                    autoNextCountdown = nil
+                    return
+                }
+                remaining -= 1
+                if remaining > 0 {
+                    autoNextCountdown = remaining
+                }
+            }
+            guard !Task.isCancelled else { return }
+            switchToEpisode(next)
+        }
+    }
+
+    private func cancelAutoNextCountdown() {
+        autoNextTask?.cancel()
+        autoNextTask = nil
+        autoNextCountdown = nil
+        autoNextCancelledForEpisode = true
+        if nextEpisode != nil && !isHUDShown {
+            DispatchQueue.main.async {
+                self.focus = .promptNext
+            }
+        }
+    }
+
     private func switchToEpisode(_ next: LocalEpisodeItem) {
+        autoNextTask?.cancel()
+        autoNextTask = nil
+        autoNextCountdown = nil
+        autoNextCancelledForEpisode = false
         withAnimation(.easeOut(duration: 0.2)) {
             hudVisible = false
             activeDrawer = nil
@@ -791,6 +901,10 @@ struct LocalPlaybackScreen: View {
         commitSeekTask?.cancel()
         subtitleStageTask?.cancel()
         subtitleStageTask = nil
+        autoNextTask?.cancel()
+        autoNextTask = nil
+        autoNextCountdown = nil
+        autoNextCancelledForEpisode = false
         player.shutdown()
         if let token = streamToken {
             SMBMPVStreamRegistry.shared.unregister(token: token)
@@ -835,7 +949,9 @@ struct LocalPlaybackScreen: View {
     }
 
     private func handleExitCommand() {
-        if let drawer = activeDrawer {
+        if autoNextCountdown != nil {
+            cancelAutoNextCountdown()
+        } else if let drawer = activeDrawer {
             withAnimation(.easeOut(duration: 0.18)) {
                 activeDrawer = nil
             }

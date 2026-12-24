@@ -79,7 +79,12 @@ struct SearchTitleKey {
     private let alternateInitials: [Int: Set<Character>]
     private static let alternateReadings: [Character: Set<Character>] = [
         "重": ["c", "z"], "长": ["c", "z"], "乐": ["l", "y"], "行": ["h", "x"],
-        "藏": ["c", "z"], "单": ["d", "s"], "柏": ["b", "p"], "朝": ["c", "z"]
+        "藏": ["c", "z"], "单": ["d", "s"], "柏": ["b", "p"], "朝": ["c", "z"],
+        "传": ["c", "z"], "都": ["d", "z"], "降": ["j", "x"], "秘": ["m", "b"],
+        "奇": ["q", "j"], "弹": ["d", "t"], "解": ["j", "x"], "校": ["x", "j"],
+        "参": ["c", "s"], "阿": ["a", "e"], "宿": ["s", "x"], "强": ["q", "j"],
+        "厦": ["x", "s"], "盛": ["s", "c"], "巷": ["x", "h"], "折": ["z", "s"],
+        "仇": ["c", "q"], "查": ["c", "z"], "给": ["g", "j"], "薄": ["b", "p"]
     ]
 
     init(_ title: String) {
@@ -163,18 +168,45 @@ struct TitleSearchIndex {
 
     private static let starterTitles = (
         SearchShortcut.favorites.flatMap(\.searchNames) + [
+            // 亲子动画与经典动画电影
             "汪汪队立大功", "小猪佩奇", "布鲁伊", "萌鸡小队", "宝宝巴士", "奇奇和蒂蒂",
             "熊出没", "喜羊羊与灰太狼", "猪猪侠", "大头儿子和小头爸爸", "大耳朵图图", "小马宝莉",
             "无敌鹿战队", "螺丝钉", "变形金刚", "蓝精灵", "哆啦A梦", "蜡笔小新", "名侦探柯南",
             "精灵宝可梦", "千与千寻", "龙猫", "疯狂动物城", "冰雪奇缘", "寻梦环游记", "玩具总动员",
             "狮子王", "海绵宝宝", "猫和老鼠", "小羊肖恩", "爱探险的朵拉",
-            "模范出租车", "爸爸去哪儿", "庆余年", "琅琊榜", "甄嬛传", "武林外传", "87版红楼梦",
-            "繁花", "漫长的季节", "知否知否应是绿肥红瘦", "狂飙", "隐秘的角落", "三体", "莲花楼", "重启人生",
+            // 热门美剧 / 英剧 / 欧美剧
+            "猎魔人", "无耻之徒", "权力的游戏", "龙之家族", "绝命毒师", "风骚律师",
+            "怪奇物语", "黑袍纠察队", "黄石", "塔尔萨之王", "老友记", "生活大爆炸",
+            "小谢尔顿", "摩登家庭", "破产姐妹", "办公室", "越狱", "纸钞屋", "纸房子",
+            "毒枭", "行尸走肉", "西部世界", "黑镜", "神探夏洛克", "真探", "白莲花度假村",
+            "最后生还者", "辐射", "斯巴达克斯", "洛基", "曼达洛人", "安多", "豺狼的日子",
+            "浴血黑帮", "王冠", "唐顿庄园", "纸牌屋", "国土安全", "继承之战", "熊家餐馆",
+            "人生切割术", "星期三", "汉尼拔", "嗜血法医", "冰血暴", "切尔诺贝利", "兄弟连",
+            "幕府将军", "犯罪心理", "疑犯追踪", "豪斯医生", "良医", "硅谷", "邪恶力量",
+            "吸血鬼日记", "绝望主妇", "迷失", "双城之战", "瑞克和莫蒂", "爱死亡和机器人", "万神殿",
+            // 热门韩剧 / 日剧
+            "模范出租车", "鱿鱼游戏", "黑暗荣耀", "请回答1988", "鬼怪", "重启人生", "半泽直树",
+            "非自然死亡", "孤独的美食家", "今际之国的闯关者", "王国", "信号", "秘密森林",
+            // 热门华语剧集与综艺
+            "爸爸去哪儿", "庆余年", "琅琊榜", "甄嬛传", "武林外传", "87版红楼梦",
+            "繁花", "漫长的季节", "知否知否应是绿肥红瘦", "狂飙", "隐秘的角落", "三体", "莲花楼",
             "爱情公寓", "西游记", "水浒传", "三国演义", "去有风的地方", "唐朝诡事录",
+            "人民的名义", "沉默的真相", "白夜追凶", "大明王朝1566", "亮剑", "潜伏", "父母爱情",
+            "觉醒年代", "山海情", "人世间", "开端", "苍兰诀", "长相思", "陈情令", "梦华录",
+            "大奉打更人", "藏海传", "国色芳华", "九重紫", "永夜星河", "墨雨云间", "与凤行",
+            "玫瑰的故事", "我的阿勒泰", "边水往事", "我是刑警", "难哄", "雪中悍刀行",
+            "现在就出发", "声生不息", "乘风破浪的姐姐", "奔跑吧", "极限挑战",
+            // 热门国漫 / 日漫
+            "凡人修仙传", "斗破苍穹", "仙逆", "斗罗大陆", "牧神记", "画江湖之不良人",
+            "沧元图", "吞噬星空", "诛仙", "灵笼", "时光代理人",
+            "海贼王", "航海王", "火影忍者", "死神", "进击的巨人", "鬼灭之刃", "咒术回战",
+            "间谍过家家", "葬送的芙莉莲", "新世纪福音战士", "电锯人", "一拳超人",
+            "钢之炼金术师", "排球少年", "灌篮高手", "银魂", "龙珠", "死神千年血战篇",
+            // 经典与热门电影
             "流浪地球", "哪吒之魔童降世", "哪吒之魔童闹海", "你好李焕英", "无间道", "霸王别姬",
             "长安三万里", "大圣归来", "让子弹飞", "功夫", "少林足球", "我不是药神",
-            "凡人修仙传", "斗破苍穹", "仙逆", "斗罗大陆", "牧神记", "画江湖之不良人",
-            "现在就出发", "声生不息", "乘风破浪的姐姐", "奔跑吧", "极限挑战"
+            "沙丘", "星际穿越", "盗梦空间", "奥本海默", "肖申克的救赎", "教父", "黑客帝国",
+            "指环王", "哈利波特", "复仇者联盟", "蜘蛛侠", "蝙蝠侠", "阿凡达", "速度与激情", "碟中谍"
         ]).map { (title: SearchShortcut.canonicalQuery($0), key: SearchTitleKey($0)) }
 
     private var entries: [Int: Entry] = [:]
@@ -233,14 +265,35 @@ struct TitleSearchIndex {
         return SearchResultSorter.sort(raw, query: canonical, preferEnglish: wantsEnglish)
     }
 
-    /// 有唯一内置片名能匹配完整的缩写时，直接用中文向片源查询。
+    /// 有唯一内置片名或已索引片名能匹配完整的拼音缩写/全拼时，直接转成中文向片源查询。
     func onlineQuery(_ query: String) -> String {
         let base = SearchShortcut.strippedBaseQuery(query)
         let canonical = SearchShortcut.canonicalQuery(base)
         let key = SearchTitleKey.compact(base)
-        guard canonical == base, key.count >= 3, Self.isRomanized(key) else { return canonical }
-        let matches = Set(Self.starterTitles.lazy.filter { $0.key.isExact(key) }.map(\.title))
-        return matches.count == 1 ? matches.first ?? canonical : canonical
+        guard canonical == base, key.count >= 2, Self.isRomanized(key) else { return canonical }
+
+        let starterExact = Set(Self.starterTitles.lazy.filter { $0.key.isExact(key) }.map(\.title))
+        if starterExact.count == 1, let only = starterExact.first {
+            return only
+        }
+        if key.count >= 3 {
+            let indexedExact = Set(entries.values.lazy.filter { entry in
+                entry.keys.contains { $0.isExact(key) }
+            }.map(\.title.name))
+            if indexedExact.count == 1, let only = indexedExact.first {
+                return only
+            }
+            // 容错漏打虚词（如 qlyx -> 权力的游戏）
+            let starterFuzzy = Self.starterTitles.compactMap { item -> (String, Int)? in
+                let score = item.key.score(key, romanized: true)
+                return score >= 58 ? (item.title, score) : nil
+            }
+            let uniqueFuzzy = Set(starterFuzzy.map(\.0))
+            if uniqueFuzzy.count == 1, let only = uniqueFuzzy.first {
+                return only
+            }
+        }
+        return canonical
     }
 
     func suggestions(_ draft: SearchDraft) -> [String] {
@@ -248,22 +301,48 @@ struct TitleSearchIndex {
         let pending = SearchTitleKey.compact(draft.syllable)
         guard !text.isEmpty || !pending.isEmpty else { return [] }
         let romanized = Self.isRomanized(text)
-        let local = ranked(draft).prefix(12).map { ($0.title.name, $0.score + 1) }
-        let starter = Self.starterTitles.compactMap { item -> (String, Int)? in
+        let canonical = pending.isEmpty ? onlineQuery(draft.text) : draft.text
+        let wantsEnglish = pending.isEmpty && SearchShortcut.prefersEnglish(draft.text)
+
+        let starterMatches = Self.starterTitles.compactMap { item -> (title: String, score: Int)? in
             let score = item.key.score(text, pending: pending, romanized: romanized)
             return score > 0 ? (item.title, score) : nil
+        }.sorted { $0.score > $1.score }
+
+        if pending.isEmpty {
+            // 先对全部本地命中片目做结构化季序排序（主系列第1/2/3/4季严格排在衍生短剧之前），杜绝截断漏掉第三季！
+            var rawMatched = ranked(draft).map(\.title)
+            if romanized && canonical != draft.text {
+                let extra = ranked(SearchDraft(text: canonical)).map(\.title)
+                var seenIDs = Set(rawMatched.map(\.id))
+                for item in extra where seenIDs.insert(item.id).inserted {
+                    rawMatched.append(item)
+                }
+            }
+            let sortedLocal = SearchResultSorter.sort(rawMatched, query: canonical, preferEnglish: wantsEnglish)
+            let localNames = sortedLocal.prefix(10).map(\.name)
+            let topStarters = starterMatches.filter { $0.score >= 82 }.map(\.title)
+            let otherStarters = starterMatches.filter { $0.score < 82 }.map(\.title)
+            return Self.mergeSuggestions(topStarters + localNames, otherStarters, limit: 10)
         }
-        let rankedNames = (local + starter).sorted { $0.1 > $1.1 }.map(\.0)
-        return Self.mergeSuggestions(rankedNames, [])
+
+        let local = ranked(draft).prefix(12).map { ($0.title.name, $0.score + 1) }
+        let rankedNames = (local + starterMatches.map { ($0.title, $0.score) })
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+        return Self.mergeSuggestions(rankedNames, [], limit: 10)
     }
 
-    static func mergeSuggestions(_ initial: [String], _ additional: [String]) -> [String] {
+    static func mergeSuggestions(_ initial: [String], _ additional: [String], limit: Int = 10) -> [String] {
         var seen: Set<String> = []
         var titles: [String] = []
         for name in initial + additional {
-            if seen.insert(SearchTitleKey.compact(name)).inserted {
-                titles.append(name)
-                if titles.count == 6 { break }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let compact = SearchTitleKey.compact(trimmed)
+            guard !compact.isEmpty else { continue }
+            if seen.insert(compact).inserted {
+                titles.append(trimmed)
+                if titles.count == limit { break }
             }
         }
         return titles
@@ -764,5 +843,167 @@ enum SearchResultSorter {
         case "x": 10
         default: nil
         }
+    }
+}
+
+/// 影视拼音首字母 / 全拼在线智能联想解析器：
+/// 当用户用遥控器只敲 3~8 位首字母（如 `lmr`、`wczt`、`blhdjc`、`zsdfll`）而本地片名索引尚未收录时，
+/// 并发查询国内影视联想接口并用 `SearchTitleKey` + 跨源共识投票验真，快速还原精准中文片名。
+actor PinyinSuggestionResolver {
+    static let shared = PinyinSuggestionResolver()
+
+    private let session: URLSession
+    private var cache: [String: [String]] = [:]
+
+    init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 3.5
+        self.session = URLSession(configuration: config)
+    }
+
+    func resolve(_ rawQuery: String) async -> [String] {
+        let key = SearchTitleKey.compact(rawQuery)
+        guard key.count >= 2, TitleSearchIndex.isRomanized(key) else { return [] }
+        if let cached = cache[key] {
+            return cached
+        }
+        guard let encoded = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return [] }
+
+        let session = self.session
+        let batches = await withTaskGroup(of: [String].self) { group in
+            group.addTask {
+                await Self.fetchYouku(encoded: encoded, session: session)
+            }
+            group.addTask {
+                await Self.fetchIQIYI(encoded: encoded, session: session)
+            }
+            group.addTask {
+                await Self.fetchBilibili(encoded: encoded, session: session)
+            }
+            var collected: [[String]] = []
+            for await batch in group where !batch.isEmpty {
+                collected.append(batch)
+            }
+            return collected
+        }
+
+        let ranked = Self.rankRemoteCandidates(batches, for: key)
+        if cache.count >= 128 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = ranked
+        return ranked
+    }
+
+    /// 对多源影视联想候选做 `SearchTitleKey` 拼音验真与跨平台共识打分，过滤乱码与无关词。
+    static func rankRemoteCandidates(_ batches: [[String]], for rawQuery: String) -> [String] {
+        let query = SearchTitleKey.compact(rawQuery)
+        guard query.count >= 2, TitleSearchIndex.isRomanized(query) else { return [] }
+
+        struct Bucket {
+            var display: String
+            var keyScore: Int
+            var sourceCount: Int
+            var rankBonus: Int
+        }
+
+        var buckets: [String: Bucket] = [:]
+        for batch in batches {
+            var seenInSource: Set<String> = []
+            for (idx, rawItem) in batch.prefix(8).enumerated() {
+                let candidates = Self.normalizedChineseCandidates(from: rawItem)
+                for candidate in candidates {
+                    let compact = SearchTitleKey.compact(candidate)
+                    guard !compact.isEmpty, compact.count <= 18 else { continue }
+                    let keyScore = SearchTitleKey(candidate).score(query, romanized: true)
+                    guard keyScore >= 58 else { continue }
+                    guard seenInSource.insert(compact).inserted else { continue }
+
+                    let posBonus = max(0, 14 - idx * 2)
+                    if var existing = buckets[compact] {
+                        existing.sourceCount += 1
+                        existing.rankBonus += posBonus
+                        if candidate.count < existing.display.count {
+                            existing.display = candidate
+                        }
+                        buckets[compact] = existing
+                    } else {
+                        buckets[compact] = Bucket(
+                            display: candidate,
+                            keyScore: keyScore,
+                            sourceCount: 1,
+                            rankBonus: posBonus
+                        )
+                    }
+                }
+            }
+        }
+
+        return buckets.values
+            .sorted { lhs, rhs in
+                let ls = lhs.keyScore + (lhs.sourceCount - 1) * 48 + lhs.rankBonus
+                let rs = rhs.keyScore + (rhs.sourceCount - 1) * 48 + rhs.rankBonus
+                if ls != rs { return ls > rs }
+                if lhs.display.count != rhs.display.count { return lhs.display.count < rhs.display.count }
+                return lhs.display < rhs.display
+            }
+            .prefix(6)
+            .map(\.display)
+    }
+
+    private static func normalizedChineseCandidates(from raw: String) -> [String] {
+        var text = raw.precomposedStringWithCanonicalMapping
+            .applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? raw
+        text = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".。…《》「」【】()（）")))
+        guard text.range(of: #"\p{Han}"#, options: .regularExpression) != nil else { return [] }
+
+        let noise = #"(?i)\s*(?:免费观看|在线观看|完整版|全集|高清版?|未删减版?|中配版?|普通话版?|国语版?|粤语版?|日语版?|美剧|英剧|韩剧|日剧|电视剧|动漫|电影|视频)$"#
+        text = text.replacingOccurrences(of: noise, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+
+        var results = [text]
+        let baseWithoutSeason = text
+            .replacingOccurrences(of: #"\s*(?:第\s*[0-9一二两三四五六七八九十百]+\s*季|Season\s*\d+)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !baseWithoutSeason.isEmpty && baseWithoutSeason != text {
+            results.insert(baseWithoutSeason, at: 0)
+        }
+        return results
+    }
+
+    private static func fetchYouku(encoded: String, session: URLSession) async -> [String] {
+        guard let url = URL(string: "https://tip.soku.com/search_tip_1?query=\(encoded)") else { return [] }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["r"] as? [[String: Any]] else { return [] }
+        return list.compactMap { $0["w"] as? String }
+    }
+
+    private static func fetchIQIYI(encoded: String, session: URLSession) async -> [String] {
+        guard let url = URL(string: "https://suggest.video.iqiyi.com/?if=mobile&key=\(encoded)") else { return [] }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["data"] as? [[String: Any]] else { return [] }
+        return list.compactMap { $0["name"] as? String }
+    }
+
+    private static func fetchBilibili(encoded: String, session: URLSession) async -> [String] {
+        guard let url = URL(string: "https://s.search.bilibili.com/main/suggest?term=\(encoded)") else { return [] }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = obj["result"] as? [String: Any],
+              let list = result["tag"] as? [[String: Any]] else { return [] }
+        return list.compactMap { ($0["value"] as? String) ?? ($0["term"] as? String) }
     }
 }

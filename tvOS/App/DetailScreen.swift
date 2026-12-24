@@ -11,11 +11,17 @@ struct DetailScreen: View {
     var historyEpisode: Episode? = nil
     let recordPlayback: (CatalogTitle, Episode) -> Void
 
+    private enum EpisodeViewMode: String {
+        case auto, stills, grid
+    }
+
     @ObservedObject private var watchStore = OnlineWatchStore.shared
+    @ObservedObject private var favoritesStore = OnlineFavoritesStore.shared
     @State private var detail: CatalogDetail?
     @State private var enriched: OnlineEnrichedMetadata?
     @State private var activeLine: Int?
     @State private var showLinePicker = false
+    @State private var episodeViewMode = EpisodeViewMode.auto
     @State private var selectedEpisodeID: URL?
     @State private var playing: PlaybackRequest?
     @State private var failure: String?
@@ -43,10 +49,13 @@ struct DetailScreen: View {
         return currentEpisodes.first
     }
 
+    private var resolvedEpisodeArtworks: [URL: OnlineEpisodeArtwork] {
+        enriched?.resolvedEpisodeArtwork(for: currentEpisodes) ?? [:]
+    }
+
     private var activeEpisodeArtwork: OnlineEpisodeArtwork? {
-        guard let ep = activeEpisode,
-              let num = OnlineMetadataEnricher.extractEpisodeNumber(from: ep.name) else { return nil }
-        return enriched?.episodeArtwork[num]
+        guard let ep = activeEpisode else { return nil }
+        return resolvedEpisodeArtworks[ep.id]
     }
 
     private var activeWatchState: LocalWatchState? {
@@ -54,13 +63,14 @@ struct DetailScreen: View {
         return watchStore.state(titleID: title.id, episode: ep)
     }
 
-    private var shouldShowStillStrip: Bool {
+    private var hasAvailableEpisodeStills: Bool {
         guard let enriched, enriched.hasAnyEpisodeStill, currentEpisodes.count > 1 else { return false }
-        let matchedCount = currentEpisodes.prefix(12).filter { ep in
-            guard let num = OnlineMetadataEnricher.extractEpisodeNumber(from: ep.name) else { return false }
-            return enriched.episodeArtwork[num]?.stillURL != nil
-        }.count
-        return matchedCount > 0
+        return resolvedEpisodeArtworks.values.contains { $0.stillURL != nil }
+    }
+
+    private var shouldShowStillStrip: Bool {
+        guard hasAvailableEpisodeStills else { return false }
+        return episodeViewMode != .grid
     }
 
     var body: some View {
@@ -120,11 +130,23 @@ struct DetailScreen: View {
                 title: title.name,
                 request: request,
                 startPosition: startPos,
-                onStart: {
-                    recordPlayback(title, request.episode)
+                startPositionProvider: { ep in
+                    let st = watchStore.state(titleID: title.id, episode: ep)
+                    return st?.isInProgress == true ? (st?.positionSeconds ?? 0) : 0
                 },
-                onProgress: { pos, dur in
-                    watchStore.recordProgress(titleID: title.id, episode: request.episode, position: pos, duration: dur)
+                nextRequestProvider: { currentEp in
+                    guard let detail, let nextEp = detail.nextEpisode(after: currentEp, manualLineID: activeLine) else {
+                        return nil
+                    }
+                    return detail.playbackRequest(for: nextEp, manualLineID: activeLine)
+                },
+                hasMultipleEpisodes: currentEpisodes.count > 1,
+                onStart: { ep in
+                    selectedEpisodeID = ep.id
+                    recordPlayback(title, ep)
+                },
+                onProgress: { ep, pos, dur in
+                    watchStore.recordProgress(titleID: title.id, episode: ep, position: pos, duration: dur)
                 }
             )
         }
@@ -255,6 +277,19 @@ struct DetailScreen: View {
                             .focusEffectDisabled()
                         }
 
+                        let isFav = favoritesStore.isFavorited(titleID: title.id)
+                        Button {
+                            favoritesStore.toggle(title: title, note: ep?.name ?? title.subtitle)
+                        } label: {
+                            Image(systemName: isFav ? "bookmark.fill" : "bookmark")
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundStyle(isFav ? TVTheme.accent : TVTheme.primaryText)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(TVPillStyle(selected: isFav, compact: true))
+                        .focusEffectDisabled()
+                        .accessibilityLabel(isFav ? "已收藏，点击取消收藏" : "收藏")
+
                         if let detail, detail.lines.count > 1 {
                             Button {
                                 withAnimation(.easeOut(duration: 0.2)) {
@@ -270,7 +305,7 @@ struct DetailScreen: View {
                         }
                     }
                 }
-                .frame(width: 496, alignment: .leading)
+                .frame(width: 556, alignment: .leading)
                 .focusSection()
 
                 VStack(alignment: .leading, spacing: 14) {
@@ -284,6 +319,12 @@ struct DetailScreen: View {
                             .lineSpacing(7)
                             .lineLimit(4)
                             .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                    }
+                    if let director = enriched?.director, !director.isEmpty {
+                        Text("导演 \(director)")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(TVTheme.secondaryText)
+                            .lineLimit(1)
                     }
                 }
                 .frame(maxWidth: 940, alignment: .leading)
@@ -381,7 +422,7 @@ struct DetailScreen: View {
     private func episodeSection(_ detail: CatalogDetail) -> some View {
         if let line = activeLineObject {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                HStack(alignment: .center, spacing: 16) {
                     Text("选集")
                         .font(TVTheme.sectionTitle)
                         .foregroundStyle(TVTheme.primaryText)
@@ -389,14 +430,36 @@ struct DetailScreen: View {
                     Text("共 \(line.episodes.count) 集")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(TVTheme.secondaryText)
+
+                    if hasAvailableEpisodeStills {
+                        HStack(spacing: 4) {
+                            Button("剧照") {
+                                withAnimation(.easeOut(duration: 0.2)) { episodeViewMode = .stills }
+                            }
+                            .buttonStyle(TVModeSegmentStyle(selected: shouldShowStillStrip))
+                            .focusEffectDisabled()
+
+                            Button("网格") {
+                                withAnimation(.easeOut(duration: 0.2)) { episodeViewMode = .grid }
+                            }
+                            .buttonStyle(TVModeSegmentStyle(selected: !shouldShowStillStrip))
+                            .focusEffectDisabled()
+                        }
+                        .padding(4)
+                        .background(Color(white: 0.12, opacity: 0.80), in: Capsule(style: .continuous))
+                        .overlay {
+                            Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.11), lineWidth: 0.8)
+                        }
+                        .padding(.leading, 8)
+                    }
                 }
 
                 if shouldShowStillStrip {
+                    let artworkByEpisodeID = resolvedEpisodeArtworks
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 26) {
                             ForEach(line.episodes) { episode in
-                                let epNum = OnlineMetadataEnricher.extractEpisodeNumber(from: episode.name)
-                                let artwork = epNum.flatMap { enriched?.episodeArtwork[$0] }
+                                let artwork = artworkByEpisodeID[episode.id]
                                 let st = watchStore.state(titleID: title.id, episode: episode)
                                 Button {
                                     selectedEpisodeID = episode.id
@@ -416,8 +479,11 @@ struct DetailScreen: View {
                             }
                         }
                         .padding(.vertical, 20)
+                        .padding(.horizontal, TVTheme.pageInset)
                     }
                     .scrollClipDisabled()
+                    .horizontalEdgeFade(width: 44)
+                    .padding(.horizontal, -TVTheme.pageInset)
                     .focusSection()
                 } else {
                     let matchedHistory = historyEpisode.flatMap { detail.episode(from: $0) }
@@ -527,8 +593,11 @@ struct DetailScreen: View {
                     }
                 }
                 .padding(.vertical, 20)
+                .padding(.horizontal, TVTheme.pageInset)
             }
             .scrollClipDisabled()
+            .horizontalEdgeFade(width: 44)
+            .padding(.horizontal, -TVTheme.pageInset)
             .focusSection()
         }
     }
@@ -537,6 +606,9 @@ struct DetailScreen: View {
 
     private func load() async {
         failure = nil
+        if enriched == nil, let cached = await OnlineMetadataEnricher.shared.cached(titleID: title.id) {
+            enriched = cached
+        }
         do {
             let loaded = try await KekeCatalog.shared.detail(title)
             guard !Task.isCancelled else { return }
@@ -555,7 +627,7 @@ struct DetailScreen: View {
                 tmdbKeyOverride: LocalLibraryCoordinator.shared.durable.tmdbKeyOverride
             )
             guard !Task.isCancelled else { return }
-            if let meta {
+            if let meta, meta != enriched {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     enriched = meta
                 }
