@@ -26,22 +26,22 @@
 
 ## Platform Matrix
 
-| Platform | Stack | Online Streaming & Probing | Local / NAS SMB Library | TMDB Scraping | Hardware Decoding & Subtitles | Favorites / Offline Download |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **macOS** (14+) | Native Swift + `WKWebView` + bundled `libmpv` | Yes (auto-probing, ad & marquee shield) | Local folders & playlists | Yes (backdrops, ClearLogo, stills, cast) | VideoToolbox HW decode, multi-audio & subtitles | Favorites + aria2/FFmpeg downloads |
-| **Apple TV** (tvOS 17+) | Native SwiftUI + AVKit + MPVKit + AMSMB2 | Yes (TV remote cinema UI) | LAN SMB/NAS auto-discovery & direct play | Yes (auto-matching & poster wall) | MPVKit MKV/HEVC HW decode, ASS/SRT w/ NotoSansSC | Resume & watch history |
-| **Android TV** (7.0+) | Native Kotlin Android TV app | Yes (D-pad browse & source switch) | — | — | Native stream playback | Resume history |
-| **Windows** (x64) | Python desktop client & installer | Yes | Local folders & FTS library | — | MPV / stream playback | Offline downloads |
+| Platform | Version | Stack | Online Streaming & Probing | Local / NAS SMB Library | TMDB Scraping | Hardware Decoding & Subtitles | Favorites / Resume / Download |
+| --- | :---: | --- | :---: | :---: | :---: | :---: | :---: |
+| **macOS** (14+) | `1.5.0` | Native Swift + `WKWebView` + bundled `libmpv` | Yes (5-layer HLS ad filter, marquee shield) | Local folders & playlists | Yes (backdrops, ClearLogo, stills, cast) | VideoToolbox HW decode, multi-audio & subtitles | Favorites, resume & aria2/FFmpeg downloads |
+| **Apple TV** (tvOS 17+) | `1.6.14` | Native SwiftUI + AVKit + MPVKit + AMSMB2 | Yes (panoramic home, 5-layer ad filter, marquee shield) | LAN SMB/NAS auto-discovery & direct play | Yes (auto-matching, stills & cast wall) | MPVKit MKV/HEVC HW decode, ASS/SRT w/ NotoSansSC | Favorites, resume & watch history |
+| **Android TV** (7.0+) | `1.9.5` | Native Java / Android TV (Media3 ExoPlayer) | Yes (panoramic home, 5-layer ad filter, marquee shield, verified EN sources) | — | Yes (`api.tmdb.org` first, ClearLogo, stills, cast) | Hardware-accelerated decode & custom TV HUD | Favorites, resume & watch history |
+| **Windows** (x64) | `1.3.0` | Python desktop client & installer | Yes (shared ad-filter core) | Local folders & FTS library | — | MPV / stream playback | Offline downloads |
 
 ---
 
 ## Key Features
 
-- **Native Lightweight macOS Architecture**: Replaced PySide6 + QtWebEngine (Chromium) with native AppKit + system `WKWebView` + `CAOpenGLLayer` + bundled self-contained `libmpv` (50 relocated dylibs). Reduced DMG size by 85% (`234 MB` → `~35.6 MB`) and cold-start physical memory to `~73 MB`, releasing GPU/decoder contexts immediately when returning to the library.
-- **Liquid Glass & Panoramic Cinema UI**: Immersive logo-free macOS titlebar, continuous-curvature squircle controls, borderless 16:9 edge-faded hero spotlight, scrollbar-free horizontal shelves with two-sided edge fades, back/forward history (`⌘[` / `⌘]`), watch history, and persistent search history.
-- **Favorites & Personal Watchlist**: One-click bookmarking for both online titles and local library items backed by SQLite, accessible via the topbar **Favorites** grid and an automatic **Favorites** row on the home screen.
-- **Smart Multi-Source Quality & Speed Probing**: Concurrently inspects real stream resolution (filtering mislabeled streams) and startup latency/throughput to start the sharpest, fastest source first, with manual variant switching when available.
-- **Dual Ad & Marquee Protection**: Filters mid-roll HLS ad segments automatically and detects/masks hard-coded top black-bar marquee banners using zero-copy GPU sampling.
+- **Native Lightweight macOS Architecture**: Replaced PySide6 + QtWebEngine (Chromium) with native AppKit + system `WKWebView` + `CAOpenGLLayer` + bundled self-contained `libmpv` (50 relocated dylibs). Reduced DMG size by 85% (`234 MB` → `~35.6 MB`) and cold-start physical memory to `~73 MB`. The build script prefers stable local `Developer ID Application` / `Apple Development` signing identities (falling back to ad-hoc if unavailable), and player cursor hiding checks focus, visibility, and occlusion first.
+- **Unified Apple-Style Cinema UI Across Platforms**: Continuous-curvature squircle controls, borderless 16:9 edge-faded panoramic home spotlight, full-bleed scrollbar-free horizontal shelves with smooth alpha edge fades, single-row detail action bar with custom vector icons, dimensional amber unwatched ribbons, favorites, and watch history.
+- **5-Layer HLS Ad Filtering & Marquee Shielding**: Shared across macOS, Apple TV, and Android TV — strips mid-roll HLS ads via frame-rate/integer-second grid anomalies, duplicate duration & URI path fingerprints (excluding Byte-Range streams), sparse discontinuity sandwiches, known ad-host patterns, and periodic forged-discontinuity cadence anomalies, plus top black-bar marquee masking.
+- **Smart Multi-Source Quality & Speed Probing**: Concurrently inspects real stream resolution and startup latency/throughput to start the sharpest, fastest source first, with manual variant switching when available.
+- **Audio-Verified English Sources (Android TV)**: Because many aggregator feeds mislabel Mandarin dubs as English, curated English editions of *Octonauts* (S9, S11) and *PAW Patrol* (S1, S2, and 4 movies) are verified via actual audio-track language detection (Whisper), blocking Mandarin fallback and adding one-tap **海底小纵队 英文** and **汪汪队 英文** search chips. Internet Archive entries remain available when reachable directly or via proxy.
 - **Apple TV Native NAS / SMB Cinema**: Discovers LAN SMB/NAS servers automatically via Bonjour & subnet probing, parses movies/TV shows, enriches metadata from TMDB, and decodes MKV/HEVC/multi-audio with embedded Chinese ASS/SRT font support via MPVKit.
 
 ---
@@ -66,16 +66,20 @@ python3.12 -m venv .venv
 ./macOS/scripts/build_mac_app.sh
 ```
 
-### Apple TV (tvOS 17+)
+### Apple TV (tvOS 17+, source `1.6.14`)
+
+Includes the panoramic online home screen (`OnlineHomeView`), 5-layer HLS ad filtering (`HLSAdFilter`), top marquee shielding (`MarqueeShield`), and native LAN SMB/NAS cinema library (`MPVKit` + `AMSMB2`).
 
 1. *(Optional)* Copy `tvOS/Secrets.xcconfig.example` to `tvOS/Secrets.xcconfig` and fill in your TMDB v3 API key.
 2. Open `tvOS/ATP-TV.xcodeproj` in Xcode, select the `ATP-TV` scheme, choose your Apple development signing team for `ATPTV`, and run on your Apple TV.
 
-### Android TV (Android 7.0+)
+### Android TV (Android 7.0+, source `1.9.5`)
+
+Aligned with the Apple TV cinema UI and playback HUD: panoramic home screen, full-bleed alpha edge-faded horizontal shelves, single-row detail action bar with custom vector icons, default episode stills view with TMDB metadata, favorites & watch history, local HLS proxy with 5-layer ad filtering & marquee shielding, and audio-verified English sources.
 
 ```sh
-./androidTV/gradlew -p androidTV :app:assembleDebug
-adb install -r androidTV/app/build/outputs/apk/debug/app-debug.apk
+./androidTV/gradlew -p androidTV testDebugUnitTest assembleRelease
+adb install -r androidTV/app/build/outputs/apk/release/app-release.apk
 ```
 
 ### Windows, Android Mobile & iPadOS

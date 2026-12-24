@@ -26,23 +26,23 @@
 
 ## 多平台能力一览
 
-| 平台 | 技术架构 | 在线片源与多路优选 | 本地片库 / NAS SMB | TMDB 影院刮削 | 硬件解码与字幕 | 离线下载 / 收藏 |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **macOS**（14+） | 原生 Swift + `WKWebView` + 内置 `libmpv` | 支持（含去广告、跑马灯屏蔽） | 支持本地文件夹与播放列表 | 支持（全景背景、ClearLogo、分集剧照、演职员） | VideoToolbox 硬解，多音轨与内外挂字幕 | 支持收藏夹与离线下载 |
-| **Apple TV**（tvOS 17+） | 原生 SwiftUI + AVKit + MPVKit + AMSMB2 | 支持（遥控器影院视图） | 支持局域网 Bonjour / SMB 自动发现与直连 | 支持自动识别刮削与海报墙 | MPVKit 硬解 MKV/HEVC，内嵌中文字体 ASS/SRT | 支持续播与观看记录 |
-| **Android TV**（7.0+） | 原生 Kotlin Android TV 应用 | 支持（方向键筛选、选线） | — | — | 系统与流媒体直播 | 支持播放记录续播 |
-| **Windows**（x64） | Python 桌面端 + 独立安装器 | 支持 | 支持本地文件夹与片库索引 | — | MPV / 流媒体播放 | 支持离线下载 |
+| 平台 | 当前版本 | 技术架构 | 在线片源与多路优选 | 本地片库 / NAS SMB | TMDB 影院刮削 | 硬件解码与字幕 | 收藏 / 续播 / 下载 |
+| --- | :---: | --- | :---: | :---: | :---: | :---: | :---: |
+| **macOS**（14+） | `1.5.0` | 原生 Swift + `WKWebView` + 内置 `libmpv` | 支持（五重去广告、跑马灯屏蔽） | 支持本地文件夹与播放列表 | 支持（全景背景、ClearLogo、分集剧照、演职员） | VideoToolbox 硬解，多音轨与内外挂字幕 | 收藏夹、续播与离线下载 |
+| **Apple TV**（tvOS 17+） | `1.6.14` | 原生 SwiftUI + AVKit + MPVKit + AMSMB2 | 支持（全景首页、五重去广告、跑马灯屏蔽） | 支持局域网 Bonjour / SMB 自动发现与直连 | 支持自动识别刮削、剧照与演职员墙 | MPVKit 硬解 MKV/HEVC，内嵌中文字体 ASS/SRT | 收藏夹、续播与观看记录 |
+| **Android TV**（7.0+） | `1.9.5` | 原生 Java / Android TV（Media3 ExoPlayer） | 支持（全景首页、五重去广告、跑马灯屏蔽、核验英文源） | — | 支持（`api.tmdb.org` 优先、ClearLogo、分集剧照、演职员） | 硬件加速硬解与定制遥控器播控 HUD | 收藏夹、续播与观看记录 |
+| **Windows**（x64） | `1.3.0` | Python 桌面端 + 独立安装器 | 支持（含去广告核心模块） | 支持本地文件夹与片库索引 | — | MPV / 流媒体播放 | 离线下载 |
 
 ---
 
 ## 核心特性
 
-- **极致轻量与低内存架构（macOS 原生版）**：移除 PySide6 与 Chromium（QtWebEngineCore）后，安装包从 `234 MB` 降至约 **`35.6 MB`**（且已内置全部 50 个 `libmpv` 依赖动态库，免装 Homebrew），片库冷启动物理内存仅约 **`73 MB`**，退回片库立即释放视频与显存上下文。
-- **Apple 风格沉浸式影院界面**：无 Logo 沉浸式 macOS 透明标题栏、连续曲率圆角（Squircle）液态玻璃控件、无框 16:9 四边渐隐推荐首页、隐藏横向滚动条并带左右双侧动态渐隐、历史前进/后退导航（`⌘[` / `⌘]`）、独立「观看记录」与持久化搜索历史。
-- **一键收藏与片单管理**：在线片源与本地片库均支持在详情页一键收藏，持久化写入本地 SQLite，通过顶栏独立「我的收藏」海报墙与首页「我的收藏」横排快速找到想看的内容。
-- **零跳变高速详情加载**：后端长连接复用 + TMDB 单次合并请求与本地磁盘缓存 + 前端悬停/按下意图预取与 1:1 影院骨架屏，切换页面与返回首页首帧即显。
-- **高清晰度 + 高速优先多路侦测**：自动并发解析真实视频分辨率（区分虚标 4K/蓝光源）与首包延迟/下载速度，优先起播最清晰、最流畅的线路；多码率片源支持播放栏手动切换画质。
-- **双重去广告与硬解护航**：自动过滤 HLS 插播广告片段，并支持 GPU 零拷贝自动识别与遮盖/裁去顶部黑边硬编码跑马灯；默认启用 VideoToolbox 硬件解码与内存缓冲封顶。
+- **极致轻量与低内存架构（macOS 原生版）**：移除 PySide6 与 Chromium（QtWebEngineCore）后，安装包从 `234 MB` 降至约 **`35.6 MB`**（内置全部 50 个 `libmpv` 依赖动态库，免装 Homebrew），片库冷启动物理内存仅约 **`73 MB`**，退回片库立即释放视频与显存上下文；构建脚本优先使用本机 `Developer ID Application` / `Apple Development` 稳定证书签名（无证书时自动降级 ad-hoc），并完善了播放页失焦/被遮挡时的指针防误隐规则。
+- **跨端统一的 Apple 风格影院界面**：连续曲率圆角（Squircle）控件、无框 16:9 四边渐隐推荐首页、全宽通栏 7 阶透明渐隐横滑片单（无滚动条、零切割断层）、单排同高矢量图标详情操作栏、立体暖琥珀金未看折角与进度按钮、独立「我的收藏」与「观看记录」。
+- **五重 HLS 去插播广告与跑马灯屏蔽**：`macOS` / `Apple TV` / `Android TV` 三端同步搭载五重高精度 HLS 广告过滤规则（帧率与整数秒主网格异常、重复时长与切片路径指纹、稀疏夹心块、广告域名特征、周期性伪造断点节拍异常），配合顶部黑边硬编码跑马灯屏蔽，显著减少中插广告干扰。
+- **高清晰度 + 高速优先多路侦测**：自动并发解析真实视频分辨率与首包延迟/下载速度，优先起播最清晰、最流畅的线路；多码率片源支持播放栏手动切换画质。
+- **经音频核验的英文原声片源（Android TV）**：针对国内采集站 `vod_lang` 标注混杂的问题，内置经 Whisper 真实音轨抽检核验的英文原声白名单（含《海底小纵队》第九/十一季、《汪汪队立大功》第一/二季及四部电影），屏蔽误标国语回落，并在搜索页提供「海底小纵队 英文」「汪汪队 英文」快捷入口；支持 Internet Archive 英文原版（需可直连或代理网络）。
+- **零跳变高速详情加载**：后端长连接复用 + TMDB 单次合并请求与本地磁盘缓存 + 前端悬停/按下意图预取与影院骨架屏，切换页面与返回首页流畅顺手。
 - **Apple TV 家庭 NAS / SMB 影院**：原生支持局域网 SMB/NAS 自动发现（Bonjour + 子网探测）、影视文件自动识别与 TMDB 刮削、MPVKit 硬件直解 MKV/HEVC 多音轨及内嵌中文字体的 ASS/SRT 字幕渲染。
 
 ---
@@ -85,9 +85,9 @@ python3.12 -m venv .venv
 
 ## Apple TV（tvOS）
 
-[Apple TV 工程](tvOS/ATP-TV.xcodeproj)使用原生 SwiftUI、AVKit、MPVKit 与 AMSMB2，最低支持 tvOS 17，包含**在线片库影院视图**与**本地 NAS / SMB 片库**两大模块：
+[Apple TV 工程](tvOS/ATP-TV.xcodeproj)（当前源码版本 `1.6.14`）使用原生 SwiftUI、AVKit、MPVKit 与 AMSMB2，最低支持 tvOS 17，包含**在线片库影院视图**与**本地 NAS / SMB 片库**两大模块：
 
-- **在线片库**：遥控器浏览、筛选、中文/拼音搜索、全景影院详情、自动多路优选、续播与观看记录。
+- **在线片库**：无框全景推荐首页（`OnlineHomeView`）、遥控器浏览/筛选、中文/拼音搜索、全景影院详情、五重 HLS 去插播广告（`HLSAdFilter`）、顶部黑边跑马灯屏蔽（`MarqueeShield`）、自动多路优选、续播与观看记录。
 - **本地 NAS / SMB 片库**：支持局域网 SMB/NAS 自动发现（Bonjour + 子网探测）、影视文件自动识别与 TMDB 刮削、MPVKit 原生解码（支持 MKV / HEVC / 多音轨）与内嵌 NotoSansSC 字体的 ASS/SRT 字幕渲染。
 
 构建与安装：
@@ -101,11 +101,16 @@ python3.12 -m venv .venv
 
 ## Android TV / Google TV
 
-[安卓电视工程](androidTV)适用于 Android TV 和 Google TV（最低 Android TV 7.0），支持方向键搜索、筛选、选集、切换线路与播放记录续播。
+[安卓电视工程](androidTV)（当前源码版本 `1.9.5`）适用于 Android TV 和 Google TV（最低 Android TV 7.0），界面与交互全面对齐 Apple TV 版：
+
+- **影院界面与播控**：全景推荐首页、全宽透明渐隐横滑片单、详情页单排矢量图标操作栏与默认剧照视图、TMDB ClearLogo 与纯圆演职员头像墙、定制遥控器播控 HUD（浮泡进度条、线路/去广告/音画字幕内联抽屉、渐进快进快退）。
+- **片源与净化**：本地 HLS 代理五重去插播广告、顶部黑边跑马灯屏蔽、收藏夹与观看记录、拼音首字母联想与系列排序，并内置经真实音频抽检核验的《海底小纵队》《汪汪队立大功》英文原声白名单与快捷搜索入口。
+
+构建与测试：
 
 ```sh
-./androidTV/gradlew -p androidTV :app:assembleDebug
-adb install -r androidTV/app/build/outputs/apk/debug/app-debug.apk
+./androidTV/gradlew -p androidTV testDebugUnitTest assembleRelease
+adb install -r androidTV/app/build/outputs/apk/release/app-release.apk
 ```
 
 详见 [安卓电视项目文档](docs/安卓电视版/01技术设计方案.md)。
