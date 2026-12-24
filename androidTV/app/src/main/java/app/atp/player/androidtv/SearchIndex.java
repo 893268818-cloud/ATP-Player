@@ -28,10 +28,24 @@ import java.util.Set;
 final class SearchIndex {
     record Shortcut(String label, String query, String fallback, String[] aliases) {}
     static final Shortcut[] FAVORITES = {
-            new Shortcut("超级飞侠", "超级飞侠", "超级飞", new String[]{"Super Wings"}),
+            new Shortcut("超级飞侠", "超级飞侠", "超级飞", new String[]{"Super Wings", "cjfx"}),
             new Shortcut("小砾工程队", "汪汪队之小砾与工程家族", "小砾",
-                    new String[]{"小砾与工程家族", "小砾和他的工程队", "Rubble & Crew"}),
-            new Shortcut("海底小纵队", "海底小纵队", "海底小", new String[]{"Octonauts"})
+                    new String[]{"小砾与工程家族", "小砾和他的工程队", "Rubble & Crew", "xlgcd"}),
+            new Shortcut("汪汪队", "汪汪队立大功", "汪汪", new String[]{"汪汪队", "汪汪队立大功", "PAW Patrol", "wwd", "wwdldg"}),
+            new Shortcut("汪汪队 英文", "汪汪队 英文", "汪汪队", new String[]{"PAW Patrol English", "wwdyw"}),
+            new Shortcut("海底小纵队", "海底小纵队", "海底小", new String[]{"Octonauts", "Above & Beyond", "hdxzd"}),
+            new Shortcut("海底小纵队 英文", "海底小纵队 英文", "海底小纵队", new String[]{"Octonauts English", "hdxzdyw"}),
+            new Shortcut("小猪佩奇", "小猪佩奇", "佩奇", new String[]{"Peppa Pig", "xzpq"})
+    };
+
+    /** 预置高频片名词典（对齐 Apple TV TitleSearchIndex.starterTitles），离线首字母也能秒出联想。 */
+    static final String[] STARTER_TITLES = {
+            "汪汪队立大功", "汪汪队之小砾与工程家族", "超级飞侠", "海底小纵队", "小猪佩奇", "熊出没", "喜羊羊与灰太狼",
+            "奥特曼", "猪猪侠", "宝宝巴士", "舒克贝塔", "名侦探柯南", "海贼王", "鬼灭之刃", "千与千寻", "龙猫",
+            "疯狂动物城", "哪吒之魔童闹海", "哪吒之魔童降世", "长安三万里", "寻梦环游记", "玩具总动员", "冰雪奇缘",
+            "庆余年", "三体", "繁花", "漫长的季节", "狂飙", "甄嬛传", "知否知否应是绿肥红瘦", "西游记", "武林外传",
+            "猎魔人", "纸钞屋", "无耻之徒", "绝命毒师", "权力的游戏", "怪奇物语", "黑镜", "老友记", "生活大爆炸",
+            "复仇者联盟", "哈利波特", "指环王", "星际穿越", "盗梦空间", "阿凡达", "泰坦尼克号", "肖申克的救赎"
     };
 
     private record Key(String name, String spelling, String initials, List<Set<Character>> choices) {
@@ -87,6 +101,7 @@ final class SearchIndex {
     private final Map<Integer, String> preferred = new HashMap<>();
     private final Map<Integer, Set<Character>> initials = new HashMap<>();
     private final Map<Long, Entry> titles = new LinkedHashMap<>();
+    private final Map<String, Key> keyCache = new HashMap<>();
     private final AtomicFile saved;
     private boolean loaded;
 
@@ -123,6 +138,8 @@ final class SearchIndex {
             JSONArray data = new JSONArray(new String(saved.readFully(), StandardCharsets.UTF_8));
             for (int i = 0; i < data.length(); i++) {
                 Catalog.Title title = readTitle(data.getJSONObject(i));
+                // 旧版本缓存的采集站“英文”条目语言标注不可信（实测多为国语配音），不再从本地缓存恢复，由实时搜索按最新规则重新筛选
+                if (isUntrustedSupplemental(title)) continue;
                 titles.put(title.id(), new Entry(title, key(title.name())));
             }
         } catch (Exception ignored) {
@@ -130,33 +147,72 @@ final class SearchIndex {
         }
     }
 
-    synchronized void remember(List<Catalog.Title> found) {
-        load();
-        boolean changed = false;
-        for (Catalog.Title title : found) {
-            Entry previous = titles.get(title.id());
-            if (previous == null || (!previous.title().equals(title) && previous.title().rating().isEmpty())) {
-                titles.put(title.id(), new Entry(title, key(title.name())));
-                changed = true;
+    void seedIfAbsent(List<Catalog.Title> seeds) {
+        synchronized (this) {
+            load();
+            for (Catalog.Title title : seeds) {
+                if (!titles.containsKey(title.id())) {
+                    titles.put(title.id(), new Entry(title, key(title.name())));
+                }
             }
         }
-        while (titles.size() > 3600) {
-            titles.remove(titles.keySet().iterator().next());
-        }
-        if (!changed) {
-            return;
-        }
-        java.io.FileOutputStream output = null;
-        try {
-            JSONArray data = new JSONArray();
-            for (Entry entry : titles.values()) {
-                data.put(writeTitle(entry.title()));
+    }
+
+    void remember(List<Catalog.Title> found) {
+        List<Catalog.Title> snapshot = null;
+        synchronized (this) {
+            load();
+            boolean changed = false;
+            for (Catalog.Title title : found) {
+                if (isUntrustedSupplemental(title)) continue;
+                Entry previous = titles.get(title.id());
+                if (previous == null) {
+                    titles.put(title.id(), new Entry(title, key(title.name())));
+                    changed = true;
+                } else if (!previous.title().equals(title)) {
+                    // 绝不用 archive.org 慢图床或空海报覆盖已经升级好的竖版海报
+                    String prevPoster = previous.title().poster();
+                    String nextPoster = title.poster();
+                    boolean prevBetterPoster = prevPoster != null && !prevPoster.isEmpty()
+                            && !prevPoster.contains("archive.org")
+                            && (nextPoster == null || nextPoster.isEmpty() || nextPoster.contains("archive.org"));
+                    Catalog.Title merged = prevBetterPoster
+                            ? new Catalog.Title(title.id(), title.name(), prevPoster,
+                            title.subtitle().isEmpty() ? previous.title().subtitle() : title.subtitle(),
+                            title.rating().isEmpty() ? previous.title().rating() : title.rating(),
+                            title.sourceRef())
+                            : title;
+                    if (!previous.title().equals(merged)) {
+                        titles.put(title.id(), new Entry(merged, key(merged.name())));
+                        changed = true;
+                    }
+                }
             }
-            output = saved.startWrite();
-            output.write(data.toString().getBytes(StandardCharsets.UTF_8));
-            saved.finishWrite(output);
-        } catch (Exception ignored) {
-            saved.failWrite(output);
+            while (titles.size() > 3600) {
+                titles.remove(titles.keySet().iterator().next());
+            }
+            if (changed) {
+                snapshot = new ArrayList<>(titles.size());
+                for (Entry entry : titles.values()) {
+                    snapshot.add(entry.title());
+                }
+            }
+        }
+        if (snapshot == null) return;
+        // 磁盘 JSON 写入移出 synchronized 锁，彻底消除点击搜索时的主线程阻塞
+        synchronized (saved) {
+            java.io.FileOutputStream output = null;
+            try {
+                JSONArray data = new JSONArray();
+                for (Catalog.Title t : snapshot) {
+                    data.put(writeTitle(t));
+                }
+                output = saved.startWrite();
+                output.write(data.toString().getBytes(StandardCharsets.UTF_8));
+                saved.finishWrite(output);
+            } catch (Exception ignored) {
+                saved.failWrite(output);
+            }
         }
     }
 
@@ -165,23 +221,66 @@ final class SearchIndex {
         return titles.size() >= 200;
     }
 
-    /** 返回适合电视展示的前排联想，查询可以是中文、全拼或首字母。 */
+    /** 返回适合电视展示的前排联想，查询可以是中文、全拼或首字母（主系列按季序排齐）。 */
     synchronized List<String> suggestions(String draft) {
         String query = compact(draft);
         boolean roman = query.matches("[a-z0-9]+");
+        String canonical = onlineQuery(draft);
+        boolean wantsEnglish = SearchResultSorter.prefersEnglish(draft);
         Set<String> picks = new LinkedHashSet<>();
         for (Shortcut item : FAVORITES) {
             if (shortcutScore(item, query, roman) > 0) {
-                picks.add(item.label());
+                picks.add(item.query());
             }
         }
-        for (Catalog.Title match : matches(draft)) {
+        for (String starter : STARTER_TITLES) {
+            if (!query.isEmpty() && key(starter).score(query, roman) > 0) {
+                picks.add(starter);
+            }
+        }
+        List<Catalog.Title> local = new ArrayList<>(matches(draft));
+        if (roman && !canonical.equals(draft)) {
+            Set<Long> seen = new LinkedHashSet<>();
+            for (Catalog.Title t : local) seen.add(t.id());
+            for (Catalog.Title t : matches(canonical)) {
+                if (seen.add(t.id())) local.add(t);
+            }
+        }
+        List<Catalog.Title> sorted = SearchResultSorter.sort(local, canonical, wantsEnglish);
+        for (Catalog.Title match : sorted) {
             picks.add(match.name());
-            if (picks.size() >= 6) {
+            if (picks.size() >= 10) {
                 break;
             }
         }
         return new ArrayList<>(picks);
+    }
+
+    /** 若首字母/别名唯一对应高频片名或已缓存片名，直接还原成中文关键词供片源检索。 */
+    synchronized String onlineQuery(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String base = SearchResultSorter.strippedBaseQuery(raw);
+        String canonical = SearchResultSorter.canonicalQuery(base);
+        Shortcut sc = shortcut(base);
+        if (sc != null) return sc.query();
+        String keyStr = compact(base);
+        if (!canonical.equals(base) || keyStr.length() < 2 || !SearchResultSorter.isRomanized(keyStr)) {
+            return canonical;
+        }
+        Set<String> exactStarters = new LinkedHashSet<>();
+        for (String s : STARTER_TITLES) {
+            if (key(s).exact(keyStr)) exactStarters.add(SearchResultSorter.canonicalQuery(s));
+        }
+        if (exactStarters.size() == 1) return exactStarters.iterator().next();
+        if (keyStr.length() >= 3) {
+            load();
+            Set<String> exactIndexed = new LinkedHashSet<>();
+            for (Entry e : titles.values()) {
+                if (e.key().exact(keyStr)) exactIndexed.add(e.title().name());
+            }
+            if (exactIndexed.size() == 1) return exactIndexed.iterator().next();
+        }
+        return canonical;
     }
 
     synchronized List<Catalog.Title> matches(String draft) {
@@ -252,6 +351,9 @@ final class SearchIndex {
     }
 
     private Key key(String source) {
+        if (source == null) return new Key("", "", "", Collections.emptyList());
+        Key cached = keyCache.get(source);
+        if (cached != null) return cached;
         String name = compact(source);
         StringBuilder spelling = new StringBuilder();
         StringBuilder head = new StringBuilder();
@@ -273,7 +375,9 @@ final class SearchIndex {
                 afterLatin = ch < 128;
             }
         }
-        return new Key(name, spelling.toString(), head.toString(), choices);
+        Key built = new Key(name, spelling.toString(), head.toString(), choices);
+        if (keyCache.size() < 4096) keyCache.put(source, built);
+        return built;
     }
 
     private static String compact(String value) {
@@ -294,13 +398,31 @@ final class SearchIndex {
         }
     }
 
+    private static boolean isUntrustedSupplemental(Catalog.Title title) {
+        String ref = title.sourceRef();
+        return ref != null && ref.startsWith("maccms:");
+    }
+
     static JSONObject writeTitle(Catalog.Title title) throws JSONException {
-        return new JSONObject().put("id", title.id()).put("name", title.name()).put("poster", title.poster())
-                .put("subtitle", title.subtitle()).put("rating", title.rating());
+        JSONObject obj = new JSONObject()
+                .put("id", title.id())
+                .put("name", title.name())
+                .put("poster", title.poster())
+                .put("subtitle", title.subtitle())
+                .put("rating", title.rating());
+        if (title.sourceRef() != null && !title.sourceRef().isEmpty()) {
+            obj.put("sourceRef", title.sourceRef());
+        }
+        return obj;
     }
 
     static Catalog.Title readTitle(JSONObject data) throws JSONException {
-        return new Catalog.Title(data.getLong("id"), data.getString("name"), data.optString("poster"),
-                data.optString("subtitle"), data.optString("rating"));
+        return new Catalog.Title(
+                data.getLong("id"),
+                data.getString("name"),
+                data.optString("poster"),
+                data.optString("subtitle"),
+                data.optString("rating"),
+                data.optString("sourceRef", ""));
     }
 }

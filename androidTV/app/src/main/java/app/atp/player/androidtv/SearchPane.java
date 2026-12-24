@@ -1,335 +1,879 @@
 package app.atp.player.androidtv;
 
+import android.app.Dialog;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
-import android.text.TextWatcher;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONArray;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
-import static app.atp.player.androidtv.TvUi.*;
-
-/** 支持遥控器多行拼音键盘、系统输入法、首字母联想和常用搜索。 */
+/**
+ * 搜片页（像素级对齐 Apple TV CatalogViews.swift SearchScreen）：
+ * - 左栏（318dp）：精致暗室输入显示栏 + 语音/系统输入按钮 + 「首字母 | 中文拼音」切换 + 候选词条 + 6×6 连续曲率方格键盘 + 空格/退格/清空/搜索；
+ * - 右栏（自适应）：
+ *   1) 空输入态：「大家常看」（含汪汪队/超级飞侠/小砾工程队/海底小纵队英文等）+「最近搜索」+「热门发现」4 列海报网格；
+ *   2) 实时输入态：「片名联想」（本地词库 + 在线拼音首字母共识联想）+「实时匹配」4 列海报网格；
+ *   3) 搜索结果态：「全部 | 仅看英文」过滤胶囊 + 融合英文片源的 4 列分季自然排序海报网格。
+ */
 final class SearchPane {
-    final LinearLayout view;
-    private static final int CHARACTERS_PER_PAGE = 7;
-    private final MainActivity activity;
+    private static final String[] KEYPAD_ROWS = {
+            "ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ1234", "567890"
+    };
+
     private final TvUi ui;
     private final Catalog catalog;
+    private final Images images;
+    private final ExecutorService network;
     private final SearchIndex index;
-    private final SearchIndex.Shortcut[] favorites = SearchIndex.FAVORITES;
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final EditText input;
-    private final TextView compose;
-    private final TextView status;
-    private final List<Button> characterButtons = new ArrayList<>();
-    private final List<Button> suggestionButtons = new ArrayList<>();
-    private final PosterGrid cards;
-    private final GridView grid;
-    private final StringBuilder pending = new StringBuilder();
-    private List<String> characters = new ArrayList<>();
-    private List<String> suggestions = new ArrayList<>();
-    private int characterPage;
-    private int revision;
-    private boolean editingInternally;
-    private Button candidateNext;
-    private Button submit;
+    private final FavoritesStore favorites;
+    private final Supplier<List<Catalog.Title>> trendingProvider;
+    private final Consumer<Catalog.Title> onOpen;
+    private final Consumer<Catalog.Title> onLongPress;
+    private final SharedPreferences recentPrefs;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
-    SearchPane(MainActivity activity, TvUi ui, Catalog catalog, SearchIndex index, PosterGrid.Images images) {
-        this.activity = activity;
+    private final LinearLayout root;
+    private final TextView displayField;
+    private final Button initialsModeBtn;
+    private final Button pinyinModeBtn;
+    private final LinearLayout candidateStrip;
+    private final TextView candidateHint;
+    private final Button firstKeypadKey;
+
+    // 右栏动态区
+    private final LinearLayout discoveryBox;
+    private final LinearLayout recentSection;
+    private final LinearLayout recentChipsRow;
+    private final TextView resultsHeading;
+    private final Button filterAllBtn;
+    private final Button filterEnglishBtn;
+    private final LinearLayout filterBar;
+    private final LinearLayout suggestSection;
+    private final LinearLayout suggestChipsRow;
+    private final TextView statusLine;
+    private final PosterGrid resultGrid;
+
+    private String queryText = "";
+    private String pinyinBuffer = "";
+    private boolean pinyinMode = false;
+    private boolean submittedMode = false;
+    private boolean englishOnly = false;
+    private boolean searchingOnline = false;
+    private String searchingStatusText = "";
+    private List<Catalog.Title> submittedResults = new ArrayList<>();
+    private final List<String> onlineSuggestions = new ArrayList<>();
+    private final List<Catalog.Title> liveOnlineTitles = new ArrayList<>();
+    private int searchGeneration = 0;
+    private int suggestGeneration = 0;
+    private Runnable pendingOnlineSuggest;
+
+    SearchPane(TvUi ui, Catalog catalog, Images images, ExecutorService network,
+               SearchIndex index, FavoritesStore favorites,
+               Supplier<List<Catalog.Title>> trendingProvider,
+               Consumer<Catalog.Title> onOpen, Consumer<Catalog.Title> onLongPress) {
         this.ui = ui;
         this.catalog = catalog;
+        this.images = images;
+        this.network = network;
         this.index = index;
-        view = ui.column();
-        ui.label(view, "搜索");
-        LinearLayout bar = ui.row();
-        input = new EditText(activity);
-        input.setTextSize(17);
-        input.setTextColor(INK);
-        input.setHintTextColor(MUTED);
-        input.setHint("输入片名、拼音或首字母");
-        input.setSingleLine(true);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        input.setPadding(ui.dp(10), ui.dp(3), ui.dp(10), ui.dp(3));
-        input.setMinHeight(ui.dp(40));
-        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused}, ui.outline(PANEL, GOLD, 2, 7));
-        states.addState(new int[]{}, ui.fill(PANEL, 7));
-        input.setBackground(states);
-        ui.cell(bar, input, 5);
-        submit = ui.button("搜索", () -> search(query()));
-        ui.cell(bar, submit, 1);
-        ui.cell(bar, ui.button("清空", () -> {
-            pending.setLength(0);
-            input.setText("");
-            cardsClear();
-        }), 1);
-        view.addView(bar);
-        ui.gap(view, 9);
+        this.favorites = favorites;
+        this.trendingProvider = trendingProvider;
+        this.onOpen = onOpen;
+        this.onLongPress = onLongPress;
+        this.recentPrefs = ui.context().getSharedPreferences("atp-tv-recent-search", Context.MODE_PRIVATE);
 
-        LinearLayout split = ui.row();
-        view.addView(split, new LinearLayout.LayoutParams(MATCH, 0, 1));
-        LinearLayout keyboard = ui.column();
-        keyboard.setPadding(0, 0, ui.dp(12), 0);
-        split.addView(keyboard, new LinearLayout.LayoutParams(0, MATCH, 0.94f));
-        compose = ui.text("拼音键盘", 14, GOLD, true);
-        compose.setSingleLine();
-        keyboard.addView(compose);
-        ui.gap(keyboard, 4);
-        for (String row : new String[]{"QWERTYUIO", "PASDFGHJK", "LZXCVBNM"}) {
-            LinearLayout letters = ui.row();
-            row.chars().forEach(ch -> {
-                String key = Character.toString((char) ch);
-                Button button = key(key, () -> {
-                    if (pending.length() < 32) {
-                        pending.append(Character.toLowerCase((char) ch));
-                        refresh(true);
-                    }
-                });
-                ui.cell(letters, button, 1);
-            });
-            if (letters.getChildCount() < 9) {
-                ui.cell(letters, key("⌫", this::delete), 1);
+        root = ui.row();
+        root.setGravity(Gravity.TOP);
+        root.setPadding(ui.dp(32), ui.dp(8), ui.dp(32), 0);
+
+        // ==================== 左栏：6×6 遥控器键盘与拼音选字 ====================
+        LinearLayout left = ui.column();
+
+        // 输入显示框 + 系统键盘按钮
+        LinearLayout inputRow = ui.row();
+        displayField = ui.text("", 14.5f, TvUi.INK, true);
+        displayField.setSingleLine(true);
+        displayField.setEllipsize(TextUtils.TruncateAt.START);
+        displayField.setGravity(Gravity.CENTER_VERTICAL);
+        displayField.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        displayField.setBackground(ui.squircleOutline(TvUi.PANEL, TvUi.OUTLINE_STRONG, 1f, 11f));
+        inputRow.addView(displayField, new LinearLayout.LayoutParams(0, ui.dp(38), 1f));
+        ui.hgap(inputRow, 6);
+
+        Button imeBtn = ui.button("键盘", this::openSystemInputDialog);
+        ui.sp(imeBtn, 11.5f);
+        imeBtn.setMinHeight(ui.dp(38));
+        imeBtn.setMinimumHeight(ui.dp(38));
+        imeBtn.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+        inputRow.addView(imeBtn);
+        left.addView(inputRow, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        ui.gap(left, 8);
+
+        // 首字母 | 中文拼音 模式切换
+        LinearLayout modeRow = ui.row();
+        initialsModeBtn = ui.button("首字母检索", () -> setPinyinMode(false));
+        ui.sp(initialsModeBtn, 12f);
+        initialsModeBtn.setMinHeight(ui.dp(32));
+        initialsModeBtn.setMinimumHeight(ui.dp(32));
+        ui.cell(modeRow, initialsModeBtn, 1f);
+
+        pinyinModeBtn = ui.button("中文拼音选字", () -> setPinyinMode(true));
+        ui.sp(pinyinModeBtn, 12f);
+        pinyinModeBtn.setMinHeight(ui.dp(32));
+        pinyinModeBtn.setMinimumHeight(ui.dp(32));
+        ui.cell(modeRow, pinyinModeBtn, 1f);
+        left.addView(modeRow, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        ui.gap(left, 8);
+
+        // 拼音选字栏 / 输入提示栏
+        HorizontalScrollView candScroll = new HorizontalScrollView(ui.context());
+        candScroll.setHorizontalScrollBarEnabled(false);
+        candScroll.setClipChildren(false);
+        candScroll.setClipToPadding(false);
+        candidateStrip = ui.row();
+        candidateHint = ui.text("直接按首字母如 wwd、cjfx 即可联想", 11f, TvUi.SUBTLE, false);
+        candidateStrip.addView(candidateHint);
+        candScroll.addView(candidateStrip, new ViewGroup.LayoutParams(TvUi.WRAP, ui.dp(34)));
+        left.addView(candScroll, new LinearLayout.LayoutParams(TvUi.MATCH, ui.dp(34)));
+
+        ui.gap(left, 8);
+
+        // 6×6 连续曲率等宽网格键盘
+        Button firstKeyRef = null;
+        for (int r = 0; r < KEYPAD_ROWS.length; r++) {
+            String rowChars = KEYPAD_ROWS[r];
+            LinearLayout keyRow = ui.row();
+            for (int c = 0; c < rowChars.length(); c++) {
+                String ch = String.valueOf(rowChars.charAt(c));
+                Button key = ui.button(ch, () -> onKeypadChar(ch));
+                ui.sp(key, 14f);
+                key.setMinHeight(ui.dp(38));
+                key.setMinimumHeight(ui.dp(38));
+                key.setPadding(0, 0, 0, 0);
+                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ui.dp(38), 1f);
+                if (c > 0) klp.leftMargin = ui.dp(5);
+                keyRow.addView(key, klp);
+                if (firstKeyRef == null) firstKeyRef = key;
             }
-            keyboard.addView(letters);
-            ui.gap(keyboard, 4);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP);
+            if (r > 0) rlp.topMargin = ui.dp(5);
+            left.addView(keyRow, rlp);
         }
-        LinearLayout candidateRow = ui.row();
-        for (int i = 0; i < CHARACTERS_PER_PAGE; i++) {
-            int slot = i;
-            Button candidate = key("", () -> chooseCharacter(slot));
-            characterButtons.add(candidate);
-            ui.cell(candidateRow, candidate, 1);
+        firstKeypadKey = firstKeyRef;
+
+        ui.gap(left, 8);
+
+        // 底部动作条：空格 / 退格 / 清空 / 搜索
+        LinearLayout opsRow = ui.row();
+        Button spaceBtn = ui.button("空格", this::onSpace);
+        ui.sp(spaceBtn, 12f);
+        spaceBtn.setMinHeight(ui.dp(36));
+        spaceBtn.setMinimumHeight(ui.dp(36));
+        spaceBtn.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        ui.cell(opsRow, spaceBtn, 1f);
+
+        Button backBtn = ui.button("退格", this::onBackspace);
+        ui.sp(backBtn, 12f);
+        backBtn.setMinHeight(ui.dp(36));
+        backBtn.setMinimumHeight(ui.dp(36));
+        backBtn.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        ui.cell(opsRow, backBtn, 1f);
+
+        Button clearBtn = ui.button("清空", this::onClear);
+        ui.sp(clearBtn, 12f);
+        clearBtn.setMinHeight(ui.dp(36));
+        clearBtn.setMinimumHeight(ui.dp(36));
+        clearBtn.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        ui.cell(opsRow, clearBtn, 1f);
+
+        Button goBtn = ui.primaryPill("搜索", () -> submitSearch(effectiveQuery()));
+        ui.sp(goBtn, 12.5f);
+        goBtn.setMinHeight(ui.dp(36));
+        goBtn.setMinimumHeight(ui.dp(36));
+        goBtn.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        ui.cell(opsRow, goBtn, 1.3f);
+        left.addView(opsRow, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        root.addView(left, new LinearLayout.LayoutParams(ui.dp(316), TvUi.MATCH));
+        ui.hgap(root, 24);
+
+        // ==================== 右栏：大家常看 / 联想 / 4 列海报结果 ====================
+        LinearLayout right = ui.column();
+
+        // 1) 空输入发现区：大家常看 + 最近搜索
+        discoveryBox = ui.column();
+        discoveryBox.addView(ui.text("大家常看", 13.5f, TvUi.MUTED, true));
+        ui.gap(discoveryBox, 6);
+        HorizontalScrollView favQuickScroll = new HorizontalScrollView(ui.context());
+        favQuickScroll.setHorizontalScrollBarEnabled(false);
+        favQuickScroll.setClipChildren(false);
+        favQuickScroll.setClipToPadding(false);
+        LinearLayout favQuickRow = ui.row();
+        favQuickRow.setPadding(ui.dp(2), ui.dp(2), ui.dp(12), ui.dp(4));
+        for (int i = 0; i < SearchIndex.FAVORITES.length; i++) {
+            SearchIndex.Shortcut sc = SearchIndex.FAVORITES[i];
+            Button chip = ui.button(sc.label(), () -> runExternalQuery(sc.query()));
+            ui.sp(chip, 12f);
+            chip.setMinHeight(ui.dp(32));
+            chip.setMinimumHeight(ui.dp(32));
+            chip.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
+            if (i > 0) lp.leftMargin = ui.dp(8);
+            favQuickRow.addView(chip, lp);
         }
-        candidateNext = key("›", () -> {
-            characterPage = (characterPage + 1) * CHARACTERS_PER_PAGE < characters.size() ? characterPage + 1 : 0;
-            showCharacters();
+        favQuickScroll.addView(favQuickRow);
+        discoveryBox.addView(favQuickScroll, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        recentSection = ui.column();
+        recentSection.setVisibility(View.GONE);
+        ui.gap(recentSection, 10);
+        LinearLayout recHead = ui.row();
+        recHead.addView(ui.text("最近搜索", 13.5f, TvUi.MUTED, true));
+        ui.hgap(recHead, 10);
+        Button clearRec = ui.button("清空", () -> {
+            recentPrefs.edit().remove("items").apply();
+            refreshRecentChips();
         });
-        candidateNext.setContentDescription("下一组候选字");
-        ui.cell(candidateRow, candidateNext, 1);
-        keyboard.addView(candidateRow);
-        ui.gap(keyboard, 7);
-        ui.label(keyboard, "片名联想");
-        for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
-            LinearLayout row = ui.row();
-            for (int i = 0; i < 2; i++) {
-                int slot = suggestionButtons.size();
-                Button pick = ui.button("", () -> {
-                    if (slot < suggestions.size()) {
-                        select(suggestions.get(slot));
+        ui.sp(clearRec, 10.5f);
+        clearRec.setMinHeight(ui.dp(24));
+        clearRec.setMinimumHeight(ui.dp(24));
+        clearRec.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2));
+        recHead.addView(clearRec);
+        recentSection.addView(recHead);
+        ui.gap(recentSection, 5);
+        HorizontalScrollView recScroll = new HorizontalScrollView(ui.context());
+        recScroll.setHorizontalScrollBarEnabled(false);
+        recScroll.setClipChildren(false);
+        recScroll.setClipToPadding(false);
+        recentChipsRow = ui.row();
+        recentChipsRow.setPadding(ui.dp(2), ui.dp(2), ui.dp(12), ui.dp(4));
+        recScroll.addView(recentChipsRow);
+        recentSection.addView(recScroll, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+        discoveryBox.addView(recentSection, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+        ui.gap(discoveryBox, 10);
+        right.addView(discoveryBox, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        // 2) 片名联想区（输入态显示）
+        suggestSection = ui.column();
+        suggestSection.setVisibility(View.GONE);
+        suggestSection.addView(ui.text("片名联想", 13.5f, TvUi.MUTED, true));
+        ui.gap(suggestSection, 6);
+        HorizontalScrollView sugScroll = new HorizontalScrollView(ui.context());
+        sugScroll.setHorizontalScrollBarEnabled(false);
+        sugScroll.setClipChildren(false);
+        sugScroll.setClipToPadding(false);
+        suggestChipsRow = ui.row();
+        suggestChipsRow.setPadding(ui.dp(2), ui.dp(2), ui.dp(12), ui.dp(6));
+        sugScroll.addView(suggestChipsRow);
+        suggestSection.addView(sugScroll, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+        ui.gap(suggestSection, 6);
+        right.addView(suggestSection, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        // 3) 结果标题行 + 全部/仅看英文过滤胶囊
+        LinearLayout headRow = ui.row();
+        resultsHeading = ui.text("热门发现", 15.5f, TvUi.INK, true);
+        headRow.addView(resultsHeading, new LinearLayout.LayoutParams(0, TvUi.WRAP, 1f));
+
+        filterBar = ui.row();
+        filterBar.setVisibility(View.GONE);
+        filterAllBtn = ui.button("全部", () -> setEnglishOnly(false));
+        ui.sp(filterAllBtn, 11.5f);
+        filterAllBtn.setMinHeight(ui.dp(28));
+        filterAllBtn.setMinimumHeight(ui.dp(28));
+        filterAllBtn.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(2));
+        filterBar.addView(filterAllBtn);
+        ui.hgap(filterBar, 6);
+        filterEnglishBtn = ui.button("仅看英文", () -> setEnglishOnly(true));
+        ui.sp(filterEnglishBtn, 11.5f);
+        filterEnglishBtn.setMinHeight(ui.dp(28));
+        filterEnglishBtn.setMinimumHeight(ui.dp(28));
+        filterEnglishBtn.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(2));
+        filterBar.addView(filterEnglishBtn);
+        headRow.addView(filterBar);
+        right.addView(headRow, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+
+        statusLine = ui.text("", 12f, TvUi.MUTED, false);
+        statusLine.setPadding(0, ui.dp(4), 0, ui.dp(4));
+        statusLine.setVisibility(View.GONE);
+        right.addView(statusLine);
+
+        // 右栏可用宽 ~556dp -> 4 列 × 124dp + 3 × 14dp = 538dp
+        resultGrid = new PosterGrid(ui, images, 4, 122, onOpen, null);
+        resultGrid.setFavoriteChecker(t -> favorites.isFavorited(t.id()));
+        resultGrid.setOnLongPress(onLongPress);
+        right.addView(resultGrid.view(), new LinearLayout.LayoutParams(TvUi.MATCH, 0, 1f));
+
+        root.addView(right, new LinearLayout.LayoutParams(0, TvUi.MATCH, 1f));
+
+        setPinyinMode(false);
+        refreshRecentChips();
+        refreshView();
+    }
+
+    View view() {
+        return root;
+    }
+
+    boolean focusContent() {
+        return firstKeypadKey != null && firstKeypadKey.requestFocus();
+    }
+
+    void refreshDiscovery() {
+        refreshRecentChips();
+        resultGrid.refreshBadges();
+        if (effectiveQuery().isEmpty() && !submittedMode) {
+            List<Catalog.Title> trending = trendingProvider != null ? trendingProvider.get() : new ArrayList<>();
+            resultGrid.set(trending);
+        }
+    }
+
+    /** 外部直达搜索（例如详情页点击某个演员姓名，或点击“大家常看”）。 */
+    void runExternalQuery(String keyword) {
+        if (keyword == null || keyword.trim().isEmpty()) return;
+        queryText = keyword.trim();
+        pinyinBuffer = "";
+        submittedMode = true;
+        englishOnly = queryText.contains("英文") || queryText.contains("英语");
+        refreshDisplayField();
+        rebuildCandidateBar();
+        submitSearch(queryText);
+    }
+
+    private String effectiveQuery() {
+        return (queryText + pinyinBuffer).trim();
+    }
+
+    private void setPinyinMode(boolean enabled) {
+        if (!enabled && !pinyinBuffer.isEmpty()) {
+            queryText += pinyinBuffer;
+            pinyinBuffer = "";
+        }
+        pinyinMode = enabled;
+        initialsModeBtn.setSelected(!pinyinMode);
+        pinyinModeBtn.setSelected(pinyinMode);
+        refreshDisplayField();
+        rebuildCandidateBar();
+    }
+
+    private void onKeypadChar(String ch) {
+        submittedMode = false;
+        if (pinyinMode && ch.length() == 1 && Character.isLetter(ch.charAt(0))) {
+            pinyinBuffer += ch.toLowerCase(Locale.ROOT);
+        } else {
+            if (!pinyinBuffer.isEmpty()) {
+                queryText += pinyinBuffer;
+                pinyinBuffer = "";
+            }
+            queryText += ch.toLowerCase(Locale.ROOT);
+        }
+        refreshView();
+    }
+
+    private void onSpace() {
+        submittedMode = false;
+        if (!pinyinBuffer.isEmpty()) {
+            List<String> chars = index.characters(pinyinBuffer);
+            if (!chars.isEmpty()) {
+                queryText += chars.get(0);
+                pinyinBuffer = "";
+            } else {
+                queryText += pinyinBuffer + " ";
+                pinyinBuffer = "";
+            }
+        } else if (!queryText.isEmpty() && !queryText.endsWith(" ")) {
+            queryText += " ";
+        }
+        refreshView();
+    }
+
+    private void onBackspace() {
+        submittedMode = false;
+        if (!pinyinBuffer.isEmpty()) {
+            pinyinBuffer = pinyinBuffer.substring(0, pinyinBuffer.length() - 1);
+        } else if (!queryText.isEmpty()) {
+            int last = queryText.offsetByCodePoints(queryText.length(), -1);
+            queryText = queryText.substring(0, last);
+        }
+        refreshView();
+    }
+
+    private void onClear() {
+        queryText = "";
+        pinyinBuffer = "";
+        submittedMode = false;
+        englishOnly = false;
+        searchingOnline = false;
+        searchingStatusText = "";
+        submittedResults = new ArrayList<>();
+        onlineSuggestions.clear();
+        liveOnlineTitles.clear();
+        refreshView();
+    }
+
+    private void setEnglishOnly(boolean only) {
+        englishOnly = only;
+        applySubmittedFilter();
+    }
+
+    private void refreshDisplayField() {
+        String shown = queryText + (pinyinBuffer.isEmpty() ? "" : " " + pinyinBuffer + "▍");
+        if (shown.trim().isEmpty()) {
+            displayField.setText("首字母如 wwd、拼音或片名");
+            displayField.setTextColor(TvUi.SUBTLE);
+        } else {
+            displayField.setText(shown);
+            displayField.setTextColor(TvUi.INK);
+        }
+    }
+
+    private void rebuildCandidateBar() {
+        candidateStrip.removeAllViews();
+        if (!pinyinMode) {
+            candidateHint.setText("首字母模式：例如输入 wwd → 汪汪队，hdxzd → 海底小纵队");
+            candidateStrip.addView(candidateHint);
+            return;
+        }
+        if (pinyinBuffer.isEmpty()) {
+            candidateHint.setText("拼音模式：连续输入音节后点选汉字（空格选第 1 个）");
+            candidateStrip.addView(candidateHint);
+            return;
+        }
+        List<String> chars = index.characters(pinyinBuffer);
+        if (chars.isEmpty()) {
+            candidateHint.setText("无「" + pinyinBuffer + "」匹配汉字");
+            candidateStrip.addView(candidateHint);
+            return;
+        }
+        for (int i = 0; i < Math.min(14, chars.size()); i++) {
+            String ch = chars.get(i);
+            Button b = ui.button(ch, () -> {
+                queryText += ch;
+                pinyinBuffer = "";
+                submittedMode = false;
+                refreshView();
+            });
+            ui.sp(b, 14f);
+            b.setMinHeight(ui.dp(32));
+            b.setMinimumHeight(ui.dp(32));
+            b.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(2));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(TvUi.WRAP, ui.dp(32));
+            if (i > 0) lp.leftMargin = ui.dp(6);
+            candidateStrip.addView(b, lp);
+        }
+    }
+
+    private void refreshView() {
+        refreshDisplayField();
+        rebuildCandidateBar();
+
+        String q = effectiveQuery();
+        if (q.isEmpty()) {
+            discoveryBox.setVisibility(View.VISIBLE);
+            suggestSection.setVisibility(View.GONE);
+            filterBar.setVisibility(View.GONE);
+            statusLine.setVisibility(View.GONE);
+            resultsHeading.setText("热门发现");
+            List<Catalog.Title> trending = trendingProvider != null ? trendingProvider.get() : new ArrayList<>();
+            resultGrid.set(trending);
+            return;
+        }
+
+        if (submittedMode) {
+            discoveryBox.setVisibility(View.GONE);
+            suggestSection.setVisibility(View.GONE);
+            filterBar.setVisibility(View.VISIBLE);
+            applySubmittedFilter();
+            return;
+        }
+
+        // 实时输入态：0ms 展示本地匹配 + 后台异步在线首字母联想与第 1 页预热
+        discoveryBox.setVisibility(View.GONE);
+        filterBar.setVisibility(View.GONE);
+        statusLine.setVisibility(View.GONE);
+
+        rebuildSuggestChips(q);
+        scheduleOnlineSuggestions(q);
+        renderLiveMatches(q);
+    }
+
+    private void renderLiveMatches(String q) {
+        String canonical = index.onlineQuery(q);
+        boolean wantsEnglish = SearchResultSorter.prefersEnglish(q);
+        List<Catalog.Title> local = new ArrayList<>(index.matches(q));
+        if (!canonical.equals(q)) {
+            local = Catalog.mergeCatalogTitles(local, index.matches(canonical), wantsEnglish);
+        }
+        List<Catalog.Title> combined = Catalog.mergeCatalogTitles(
+                liveOnlineTitles,
+                Catalog.mergeCatalogTitles(local, EnglishSources.matchLocalArchive(q), wantsEnglish),
+                wantsEnglish);
+        List<Catalog.Title> sorted = SearchResultSorter.sort(combined, canonical, wantsEnglish);
+        if (sorted.size() > 16) sorted = new ArrayList<>(sorted.subList(0, 16));
+        resultsHeading.setText(sorted.isEmpty() ? "实时匹配（按「搜索」在线全网检索）" : "实时匹配（" + sorted.size() + "）");
+        resultGrid.set(sorted);
+    }
+
+    private void rebuildSuggestChips(String q) {
+        Set<String> terms = new LinkedHashSet<>(index.suggestions(q));
+        terms.addAll(onlineSuggestions);
+        suggestChipsRow.removeAllViews();
+        if (terms.isEmpty()) {
+            suggestSection.setVisibility(View.GONE);
+            return;
+        }
+        suggestSection.setVisibility(View.VISIBLE);
+        int i = 0;
+        for (String term : terms) {
+            if (i >= 10) break;
+            Button chip = ui.button(term, () -> runExternalQuery(term));
+            ui.sp(chip, 12f);
+            chip.setMinHeight(ui.dp(32));
+            chip.setMinimumHeight(ui.dp(32));
+            chip.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
+            if (i > 0) lp.leftMargin = ui.dp(8);
+            suggestChipsRow.addView(chip, lp);
+            i++;
+        }
+    }
+
+    private void scheduleOnlineSuggestions(String q) {
+        if (pendingOnlineSuggest != null) main.removeCallbacks(pendingOnlineSuggest);
+        onlineSuggestions.clear();
+        liveOnlineTitles.clear();
+        if (q.length() < 2) return;
+        boolean roman = q.matches("[a-zA-Z0-9]+");
+        int gen = ++suggestGeneration;
+        pendingOnlineSuggest = () -> network.execute(() -> {
+            String keyword = index.onlineQuery(q);
+            List<String> resolved = new ArrayList<>();
+            if (roman) {
+                if (keyword.equals(q)) {
+                    resolved.addAll(PinyinSuggestionResolver.resolve(q));
+                    if (!resolved.isEmpty()) keyword = resolved.get(0);
+                } else {
+                    resolved.add(keyword);
+                }
+            }
+            // 对齐 Apple TV onlineLiveLookup：同步预拉第 1 页并写入 4 分钟缓存，点搜索直接秒出
+            List<Catalog.Title> fetched = new ArrayList<>();
+            if (!keyword.isEmpty() && (!SearchResultSorter.isRomanized(keyword) || keyword.length() >= 3)) {
+                try {
+                    fetched = catalog.searchProgressive(SearchResultSorter.strippedBaseQuery(keyword), "", 1, null, null);
+                    if (!fetched.isEmpty()) index.remember(fetched);
+                } catch (Exception ignored) {
+                }
+            }
+            List<Catalog.Title> finalFetched = fetched;
+            String finalKw = keyword;
+            main.post(() -> {
+                if (gen != suggestGeneration || submittedMode || !q.equals(effectiveQuery())) return;
+                onlineSuggestions.clear();
+                onlineSuggestions.addAll(resolved);
+                liveOnlineTitles.clear();
+                liveOnlineTitles.addAll(finalFetched);
+                if (!finalFetched.isEmpty()) {
+                    List<Catalog.Title> sorted = SearchResultSorter.sort(finalFetched, finalKw, SearchResultSorter.prefersEnglish(q));
+                    for (int i = 0; i < Math.min(6, sorted.size()); i++) {
+                        onlineSuggestions.add(sorted.get(i).name());
+                    }
+                }
+                rebuildSuggestChips(q);
+                renderLiveMatches(q);
+            });
+        });
+        main.postDelayed(pendingOnlineSuggest, 280L);
+    }
+
+    private void submitSearch(String raw) {
+        String q = raw != null ? raw.trim() : "";
+        if (q.isEmpty()) return;
+
+        // 若输入的是纯首字母且存在高置信本地/在线中文联想，自动解析成对应中文关键词搜索
+        String effective = q;
+        if (q.matches("[a-zA-Z]{2,12}")) {
+            String resolvedLocal = index.onlineQuery(q);
+            if (!resolvedLocal.equals(q)) {
+                effective = resolvedLocal;
+            } else {
+                List<String> sugs = index.suggestions(q);
+                if (!sugs.isEmpty()) {
+                    effective = sugs.get(0);
+                } else if (!onlineSuggestions.isEmpty()) {
+                    effective = onlineSuggestions.get(0);
+                }
+            }
+        }
+
+        boolean wantsEnglish = SearchResultSorter.prefersEnglish(effective);
+        String stripped = SearchResultSorter.strippedBaseQuery(effective);
+        String canonical = SearchResultSorter.canonicalQuery(stripped);
+        if (canonical.isEmpty()) canonical = effective;
+
+        queryText = effective;
+        pinyinBuffer = "";
+        submittedMode = true;
+        recordRecentQuery(effective);
+        refreshDisplayField();
+        rebuildCandidateBar();
+
+        discoveryBox.setVisibility(View.GONE);
+        suggestSection.setVisibility(View.GONE);
+        filterBar.setVisibility(View.VISIBLE);
+        searchingOnline = true;
+        searchingStatusText = "正在极速检索…";
+        resultsHeading.setText("搜索「" + effective + "」");
+        statusLine.setText(searchingStatusText);
+        statusLine.setVisibility(View.VISIBLE);
+        submittedResults = new ArrayList<>();
+        resultGrid.set(submittedResults);
+
+        int gen = ++searchGeneration;
+        String finalQuery = effective;
+        String finalCanonical = canonical;
+
+        // 真正并发：本地秒出 + 主片源（第 1/2 页并行 + 第 3 页按需）+ 英文补充源同时发起，主线程 0 阻塞
+        java.util.concurrent.Future<List<Catalog.Title>> englishFuture =
+                network.submit(() -> EnglishSources.search(finalQuery, finalCanonical));
+
+        network.execute(() -> {
+            // 先从本地索引与 Archive 取 0ms 命中并立即推送首屏
+            List<Catalog.Title> instantLocal = Catalog.mergeCatalogTitles(
+                    index.matches(finalQuery),
+                    finalCanonical.equals(finalQuery) ? EnglishSources.matchLocalArchive(finalQuery)
+                            : Catalog.mergeCatalogTitles(index.matches(finalCanonical), EnglishSources.matchLocalArchive(finalQuery), wantsEnglish),
+                    wantsEnglish);
+            instantLocal = filterFavoriteIfNeeded(instantLocal, finalCanonical);
+            List<Catalog.Title> instantSorted = SearchResultSorter.sort(instantLocal, finalCanonical, wantsEnglish);
+            List<Catalog.Title> cachedSnapshot = instantLocal;
+            if (!instantSorted.isEmpty()) {
+                main.post(() -> {
+                    if (gen != searchGeneration) return;
+                    if (submittedResults.isEmpty()) {
+                        submittedResults = instantSorted;
+                        searchingStatusText = "正在同步最新分季与英文片源…";
+                        applySubmittedFilter();
                     }
                 });
-                pick.setSingleLine(true);
-                pick.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                suggestionButtons.add(pick);
-                ui.cell(row, pick, 1);
             }
-            keyboard.addView(row);
-            ui.gap(keyboard, 4);
-        }
 
-        LinearLayout results = ui.column();
-        split.addView(results, new LinearLayout.LayoutParams(0, MATCH, 1.33f));
-        LinearLayout quick = ui.row();
-        for (SearchIndex.Shortcut item : favorites) {
-            ui.cell(quick, ui.button(item.label(), () -> select(item.label())), 1);
-        }
-        results.addView(quick);
-        ui.gap(results, 3);
-        status = ui.text("可用上方常用搜索直接找片", 12, MUTED, false);
-        status.setMaxLines(1);
-        results.addView(status, new LinearLayout.LayoutParams(MATCH, ui.dp(23)));
-        cards = new PosterGrid(activity, ui, images);
-        grid = cards.view(4);
-        grid.setOnItemClickListener((parent, item, position, id) -> activity.openDetail(cards.getItem(position), null));
-        results.addView(grid, new LinearLayout.LayoutParams(MATCH, 0, 1));
+            String errorMsg = null;
+            List<Catalog.Title> primaryFull = new ArrayList<>();
+            try {
+                SearchIndex.Shortcut sc = index.shortcut(finalCanonical);
+                String fallback = sc != null ? sc.fallback() : "";
+                primaryFull = catalog.searchProgressive(finalCanonical, fallback, 3, network, partial -> {
+                    List<Catalog.Title> p = filterFavoriteIfNeeded(partial, finalCanonical);
+                    List<Catalog.Title> pMerged = Catalog.mergeCatalogTitles(
+                            p, EnglishSources.matchLocalArchive(finalQuery), wantsEnglish);
+                    pMerged = Catalog.mergeCatalogTitles(pMerged, cachedSnapshot, wantsEnglish);
+                    List<Catalog.Title> pSorted = SearchResultSorter.sort(pMerged, finalCanonical, wantsEnglish);
+                    main.post(() -> {
+                        if (gen != searchGeneration) return;
+                        submittedResults = pSorted;
+                        searchingStatusText = "正在同步英文补充片源…";
+                        applySubmittedFilter();
+                    });
+                });
+                primaryFull = filterFavoriteIfNeeded(primaryFull, finalCanonical);
+            } catch (Exception e) {
+                errorMsg = e.getMessage();
+            }
 
-        input.setOnEditorActionListener((field, action, event) -> {
-            if (action == EditorInfo.IME_ACTION_SEARCH
-                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                search(query());
+            List<Catalog.Title> supplemental = new ArrayList<>();
+            try {
+                supplemental = englishFuture.get(4500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+                englishFuture.cancel(true);
+            }
+
+            List<Catalog.Title> mergedOnline = Catalog.mergeCatalogTitles(primaryFull, supplemental, wantsEnglish);
+            if (!mergedOnline.isEmpty()) {
+                index.remember(mergedOnline);
+            }
+            List<Catalog.Title> matchingNames = new ArrayList<>();
+            for (Catalog.Title t : mergedOnline) {
+                if (SearchResultSorter.namesMatch(t.name(), finalCanonical)) matchingNames.add(t);
+            }
+            List<Catalog.Title> orderedBase = new ArrayList<>(matchingNames);
+            orderedBase.addAll(mergedOnline);
+            List<Catalog.Title> combined = Catalog.mergeCatalogTitles(orderedBase, cachedSnapshot, wantsEnglish);
+            List<Catalog.Title> sorted = SearchResultSorter.sort(combined, finalCanonical, wantsEnglish);
+            String finalError = errorMsg;
+
+            main.post(() -> {
+                if (gen != searchGeneration) return;
+                searchingOnline = false;
+                searchingStatusText = "";
+                submittedResults = sorted;
+                applySubmittedFilter();
+                if (sorted.isEmpty() && finalError != null) {
+                    statusLine.setText("搜索失败：" + finalError);
+                    statusLine.setVisibility(View.VISIBLE);
+                }
+            });
+        });
+    }
+
+    private static List<Catalog.Title> filterFavoriteIfNeeded(List<Catalog.Title> items, String canonical) {
+        if (!SearchResultSorter.isCanonicalFavorite(canonical) || items == null) {
+            return items == null ? new ArrayList<>() : items;
+        }
+        List<Catalog.Title> filtered = new ArrayList<>();
+        for (Catalog.Title t : items) {
+            if (SearchResultSorter.namesMatch(t.name(), canonical)) filtered.add(t);
+        }
+        return filtered.isEmpty() ? items : filtered;
+    }
+
+    private void applySubmittedFilter() {
+        filterAllBtn.setSelected(!englishOnly);
+        filterEnglishBtn.setSelected(englishOnly);
+
+        List<Catalog.Title> shown = new ArrayList<>();
+        for (Catalog.Title t : submittedResults) {
+            if (!englishOnly || t.isEnglish()) shown.add(t);
+        }
+        resultsHeading.setText("「" + queryText + "」· 共 " + shown.size() + " 部");
+        resultGrid.set(shown);
+        if (shown.isEmpty()) {
+            statusLine.setText(searchingOnline ? searchingStatusText
+                    : (englishOnly ? "当前结果中暂无标注英文原声的条目，可切换回「全部」。" : "未找到相关影片，可尝试缩短关键词。"));
+            statusLine.setVisibility(View.VISIBLE);
+        } else if (searchingOnline && !searchingStatusText.isEmpty()) {
+            statusLine.setText(searchingStatusText);
+            statusLine.setVisibility(View.VISIBLE);
+        } else {
+            statusLine.setVisibility(View.GONE);
+        }
+    }
+
+    private void openSystemInputDialog() {
+        Dialog dialog = new Dialog(ui.context());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout card = ui.column();
+        card.setPadding(ui.dp(24), ui.dp(20), ui.dp(24), ui.dp(20));
+        card.setBackground(ui.squircleOutline(0xF515181F, 0x3AFFFFFF, 1f, 16f));
+        card.setMinimumWidth(ui.dp(420));
+
+        card.addView(ui.text("使用系统键盘 / 语音输入搜索", 16f, TvUi.INK, true));
+        ui.gap(card, 12);
+
+        EditText edit = new EditText(ui.context());
+        edit.setText(effectiveQuery());
+        edit.setSelection(edit.getText().length());
+        edit.setHint("输入片名、演员或拼音首字母…");
+        edit.setHintTextColor(TvUi.SUBTLE);
+        edit.setTextColor(TvUi.INK);
+        ui.sp(edit, 15f);
+        edit.setSingleLine(true);
+        edit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        edit.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        edit.setBackground(ui.squircleOutline(TvUi.SURFACE, TvUi.OUTLINE_STRONG, 1f, 11f));
+        edit.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                String text = edit.getText().toString().trim();
+                dialog.dismiss();
+                if (!text.isEmpty()) runExternalQuery(text);
                 return true;
             }
             return false;
         });
-        input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable value) {
-                if (!editingInternally) {
-                    pending.setLength(0);
-                    refresh(true);
-                }
+        card.addView(edit, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+        ui.gap(card, 16);
+
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.END);
+        row.addView(ui.button("取消", dialog::dismiss));
+        ui.hgap(row, 10);
+        row.addView(ui.primaryPill("搜索", () -> {
+            String text = edit.getText().toString().trim();
+            dialog.dismiss();
+            if (!text.isEmpty()) runExternalQuery(text);
+        }));
+        card.addView(row);
+
+        dialog.setContentView(card);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+        dialog.show();
+        edit.post(edit::requestFocus);
+    }
+
+    private List<String> recentQueries() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(recentPrefs.getString("items", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String s = arr.optString(i, "").trim();
+                if (!s.isEmpty()) out.add(s);
             }
-        });
-        refresh(true);
-    }
-
-    private Button key(String label, Runnable click) {
-        Button button = ui.button(label, click);
-        button.setPadding(0, ui.dp(4), 0, ui.dp(4));
-        return button;
-    }
-
-    private String query() {
-        return (input.getText().toString() + pending).trim();
-    }
-
-    private void cardsClear() {
-        cards.clear();
-        status.setText("可用上方常用搜索直接找片");
-    }
-
-    void indexReady() {
-        refresh(false);
-    }
-
-    private void refresh(boolean newInput) {
-        if (newInput) {
-            revision++;
-            characterPage = 0;
+        } catch (Exception ignored) {
         }
-        String value = pending.toString();
-        compose.setText(value.isEmpty() ? "拼音键盘" : "拼音  " + value);
-        characters = index.characters(value);
-        showCharacters();
-
-        String text = input.getText().toString().trim();
-        String typed = query();
-        suggestions = index.suggestions(typed);
-        if (!text.isEmpty() && !characters.isEmpty()) {
-            for (int i = 0; i < Math.min(4, characters.size()) && suggestions.size() < 5; i++) {
-                for (String pick : index.suggestions(text + characters.get(i))) {
-                    if (!suggestions.contains(pick)) {
-                        suggestions.add(pick);
-                    }
-                }
-            }
-        }
-        for (int i = 0; i < suggestionButtons.size(); i++) {
-            boolean available = i < suggestions.size();
-            Button button = suggestionButtons.get(i);
-            button.setText(available ? suggestions.get(i) : "");
-            button.setVisibility(available ? View.VISIBLE : View.INVISIBLE);
-        }
-        handler.removeCallbacksAndMessages(null);
-        if (newInput && value.isEmpty() && text.codePointCount(0, text.length()) >= 2 && !text.matches("[a-zA-Z0-9 ]+")) {
-            int expected = revision;
-            handler.postDelayed(() -> activity.load(() -> {
-                SearchIndex.Shortcut item = index.shortcut(text);
-                List<Catalog.Title> titles = catalog.search(item == null ? text : item.query(), "");
-                index.remember(titles);
-                return titles;
-            }, (result, error) -> {
-                if (revision == expected && view.isAttachedToWindow() && result != null) {
-                    refresh(false);
-                }
-            }), 650);
-        }
+        return out;
     }
 
-    private void showCharacters() {
-        for (int i = 0; i < characterButtons.size(); i++) {
-            int offset = characterPage * CHARACTERS_PER_PAGE + i;
-            Button button = characterButtons.get(i);
-            boolean available = offset < characters.size();
-            button.setText(available ? characters.get(offset) : "");
-            button.setVisibility(available ? View.VISIBLE : View.INVISIBLE);
+    private void recordRecentQuery(String q) {
+        if (q == null || q.trim().isEmpty()) return;
+        List<String> list = new ArrayList<>();
+        list.add(q.trim());
+        for (String old : recentQueries()) {
+            if (!old.equals(q.trim()) && list.size() < 10) list.add(old);
         }
-        candidateNext.setVisibility(characters.size() > CHARACTERS_PER_PAGE ? View.VISIBLE : View.INVISIBLE);
+        JSONArray arr = new JSONArray();
+        for (String s : list) arr.put(s);
+        recentPrefs.edit().putString("items", arr.toString()).apply();
+        refreshRecentChips();
     }
 
-    private void chooseCharacter(int slot) {
-        int offset = characterPage * CHARACTERS_PER_PAGE + slot;
-        if (offset < characters.size()) {
-            editingInternally = true;
-            input.append(characters.get(offset));
-            editingInternally = false;
-            pending.setLength(0);
-            refresh(true);
-            submit.requestFocus();
-        }
-    }
-
-    private void delete() {
-        if (pending.length() > 0) {
-            pending.deleteCharAt(pending.length() - 1);
-        } else if (input.length() > 0) {
-            Editable value = input.getText();
-            editingInternally = true;
-            int from = Character.offsetByCodePoints(value, value.length(), -1);
-            value.delete(from, value.length());
-            editingInternally = false;
-        }
-        refresh(true);
-    }
-
-    private void select(String text) {
-        pending.setLength(0);
-        editingInternally = true;
-        input.setText(text);
-        editingInternally = false;
-        refresh(false);
-        search(text);
-    }
-
-    private void search(String draft) {
-        if (draft.isEmpty()) {
-            input.requestFocus();
+    private void refreshRecentChips() {
+        List<String> recents = recentQueries();
+        recentChipsRow.removeAllViews();
+        if (recents.isEmpty()) {
+            recentSection.setVisibility(View.GONE);
             return;
         }
-        int expected = ++revision;
-        handler.removeCallbacksAndMessages(null);
-        InputMethodManager keyboard = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
-        keyboard.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        List<Catalog.Title> local = index.matches(draft);
-        cards.clear();
-        cards.append(local);
-        status.setText("正在搜索 " + draft + "…");
-        SearchIndex.Shortcut shortcut = index.shortcut(draft);
-        boolean roman = draft.matches("[A-Za-z0-9 ]+");
-        String keyword = shortcut != null ? shortcut.query() : roman && !local.isEmpty() ? local.get(0).name() : draft;
-        String fallback = shortcut != null ? shortcut.fallback() : "";
-        activity.load(() -> {
-            List<Catalog.Title> titles = catalog.search(keyword, fallback);
-            index.remember(titles);
-            return titles;
-        }, (found, error) -> {
-            if (expected != revision) {
-                return;
-            }
-            Map<Long, Catalog.Title> all = new LinkedHashMap<>();
-            if (found != null) {
-                for (Catalog.Title title : found) {
-                    if (shortcut == null || title.name().contains(shortcut.fallback())
-                            || title.name().contains(shortcut.label()) || title.name().contains(shortcut.query())) {
-                        all.put(title.id(), title);
-                    }
-                }
-            }
-            for (Catalog.Title cached : local) {
-                all.putIfAbsent(cached.id(), cached);
-            }
-            cards.clear();
-            cards.append(new ArrayList<>(all.values()));
-            if (all.isEmpty()) {
-                status.setText(found == null ? error : "没有找到相关内容");
-            } else {
-                status.setText(found == null ? "已找到本机索引中的结果" : "找到 " + all.size() + " 项");
-            }
-        });
+        recentSection.setVisibility(View.VISIBLE);
+        for (int i = 0; i < recents.size(); i++) {
+            String q = recents.get(i);
+            Button chip = ui.button(q, () -> runExternalQuery(q));
+            ui.sp(chip, 11.5f);
+            chip.setMinHeight(ui.dp(30));
+            chip.setMinimumHeight(ui.dp(30));
+            chip.setPadding(ui.dp(11), ui.dp(3), ui.dp(11), ui.dp(3));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
+            if (i > 0) lp.leftMargin = ui.dp(8);
+            recentChipsRow.addView(chip, lp);
+        }
     }
 }

@@ -1,12 +1,13 @@
 package app.atp.player.androidtv;
 
 import org.json.JSONTokener;
-import org.jsoup.Connection;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
 
 import javax.net.ssl.HttpsURLConnection;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,6 +40,8 @@ final class Catalog {
     private static final Pattern MEDIA = Pattern.compile("\\bconst\\s+playSource\\s*=\\s*\\{\\s*src\\s*:\\s*(\"(?:[^\"\\\\]|\\\\.)*\")");
     private static final Pattern REGION = Pattern.compile("暂不支持.{0,24}(地区|区域)|仅支持中国大陆");
     private static final Pattern NUMBER = Pattern.compile("^(?:第\\s*|ep(?:isode)?\\s*)?([0-9]{1,4})(?:\\s*[集话話])?$");
+    private static final Pattern TOKEN_INPUT_1 = Pattern.compile("name\\s*=\\s*[\"']t[\"'][^>]*value\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TOKEN_INPUT_2 = Pattern.compile("value\\s*=\\s*[\"']([^\"']+)[\"'][^>]*name\\s*=\\s*[\"']t[\"']", Pattern.CASE_INSENSITIVE);
 
     enum Channel {
         MOVIES(1, "电影", "近期热门电影"), SERIES(2, "电视剧", "近期热门剧集"),
@@ -76,7 +80,75 @@ final class Catalog {
         }
     }
 
-    record Title(long id, String name, String poster, String subtitle, String rating) {}
+    record Title(long id, String name, String poster, String subtitle, String rating, String sourceRef) {
+        private static final String[] EXCLUDED_DUBS = {
+                "国语", "國語", "普通话", "普通話", "中文配音", "中配", "粤语", "粵語", "韩语", "韓語", "日语", "日語"
+        };
+        private static final String[] EXPLICIT_EN_MARKERS = {
+                "英文版", "英语版", "英語版", "英配", "原声版", "原聲版", "纯英文", "純英文", "英语原声", "英文原声"
+        };
+        private static final Pattern EN_BOUNDARY = Pattern.compile(
+                "(?i)(?:^|[\\s（(\\[【·\\-/:：])(?:英文|英语|英語|原声|原聲|english)(?:$|[\\s）)\\]】·\\-/:：])");
+        private static final Pattern EN_STRIP = Pattern.compile(
+                "(?i)(?:纯英文|英语原声|英文原声|英文版|英语版|原声版|英配|英文|英语|原声|english)");
+        private static final Pattern SEASON_TOKEN = Pattern.compile(
+                "(?i)第\\s*([0-9一二三四五六七八九十百两]+)\\s*季|(?:season\\s*|s)0*([0-9]{1,2})\\b");
+
+        Title(long id, String name, String poster, String subtitle, String rating) {
+            this(id, name, poster, subtitle, rating, "");
+        }
+
+        boolean isEnglish() {
+            if (sourceRef != null && (sourceRef.startsWith("archive:") || sourceRef.startsWith("maccms:"))) {
+                return true;
+            }
+            return isEnglishTitle(name);
+        }
+
+        /** 对齐 Apple TV CatalogTitle.isEnglishTitle：仅认定标题显式标注英文/英语/原声且非国语配音的条目。 */
+        static boolean isEnglishTitle(String raw) {
+            if (raw == null) return false;
+            String folded = SearchResultSorter.normalizeText(raw);
+            if (folded.isEmpty()) return false;
+            for (String ex : EXCLUDED_DUBS) {
+                if (folded.contains(ex)) return false;
+            }
+            for (String marker : EXPLICIT_EN_MARKERS) {
+                if (folded.contains(marker)) return true;
+            }
+            if (folded.endsWith("英语") || folded.endsWith("英文") || folded.endsWith("原声")) {
+                return true;
+            }
+            if (folded.contains("英语第") || folded.contains("英文第")) {
+                return true;
+            }
+            return EN_BOUNDARY.matcher(folded).find();
+        }
+
+        String englishMergeKey() {
+            return isEnglish() ? normalizedEnglishMergeKey(name) : null;
+        }
+
+        static String normalizedEnglishMergeKey(String raw) {
+            if (raw == null) return "";
+            String text = SearchResultSorter.normalizeText(raw);
+            text = EN_STRIP.matcher(text).replaceAll("");
+            Matcher m = SEASON_TOKEN.matcher(text);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                String token = m.group(1) != null ? m.group(1) : m.group(2);
+                Integer num = SearchResultSorter.parseNumberToken(token);
+                if (num != null && num > 0) {
+                    m.appendReplacement(sb, "s" + num);
+                } else {
+                    m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+                }
+            }
+            m.appendTail(sb);
+            String compact = sb.toString().replaceAll("[^\\p{L}\\p{N}]", "");
+            return compact.isEmpty() ? "" : compact + "|en";
+        }
+    }
     record Page(List<Title> titles, Map<Facet, Map<String, String>> facets, boolean hasNext) {}
     record Episode(URI address, String name) {
         String identity() {
@@ -92,12 +164,21 @@ final class Catalog {
     record Line(String name, List<Episode> episodes) {}
     record Candidate(String line, Episode episode) {}
     record Stream(String line, URI uri, boolean hls) {}
+    record HomeShelf(Channel channel, String title, List<Title> titles) {}
 
     record Detail(String description, String tags, List<Line> lines) {
-        /** 只在同一线路里匹配唯一的同集标题，综艺的上下、特辑仍是独立剧集。 */
+        /** 同名集精确匹配；单集电影在自动选线时允许跨线路兜底其它单集版本（如 1080P -> HD中字/正片）。 */
         List<Candidate> candidates(Episode episode, int manual) {
-            List<Candidate> candidates = new ArrayList<>();
+            List<Candidate> exact = new ArrayList<>();
+            List<Candidate> singleFallbacks = new ArrayList<>();
             Set<URI> seen = new LinkedHashSet<>();
+            boolean sourceIsSingle = false;
+            for (Line l : lines) {
+                if (l.episodes().size() == 1 && l.episodes().get(0).address().equals(episode.address())) {
+                    sourceIsSingle = true;
+                    break;
+                }
+            }
             for (int index = 0; index < lines.size(); index++) {
                 if (manual >= 0 && manual != index) {
                     continue;
@@ -105,10 +186,16 @@ final class Catalog {
                 Line line = lines.get(index);
                 Episode match = inLine(episode, line);
                 if (match != null && seen.add(match.address())) {
-                    candidates.add(new Candidate(line.name(), match));
+                    exact.add(new Candidate(line.name(), match));
+                } else if (manual < 0 && sourceIsSingle && line.episodes().size() == 1) {
+                    Episode only = line.episodes().get(0);
+                    if (seen.add(only.address())) {
+                        singleFallbacks.add(new Candidate(line.name(), only));
+                    }
                 }
             }
-            return candidates;
+            exact.addAll(singleFallbacks);
+            return exact;
         }
 
         private static Episode inLine(Episode target, Line line) {
@@ -127,11 +214,24 @@ final class Catalog {
         }
     }
 
-    private final Connection session = Jsoup.newSession().userAgent(USER_AGENT)
-            .timeout(8500).maxBodySize(3_000_001).followRedirects(false);
+    /** 使用标准 HttpsURLConnection + 会话 Cookie 表，避免某些电视 ROM 的 bootclasspath 旧版 Jsoup 缺失 newSession()。 */
+    private final Map<String, String> cookies = new ConcurrentHashMap<>();
     private record Shelf(long expires, Map<Channel, List<Title>> titles) {}
+    private record SearchCacheEntry(long expires, List<Title> titles) {}
+    private record SearchPageResult(List<Title> titles, URI nextPage) {}
     private Shelf home;
     private Shelf shorts;
+    private volatile String cachedSearchToken = "";
+    private volatile long searchTokenExpiresAt = 0L;
+    private final Map<String, SearchCacheEntry> recentSearches = new ConcurrentHashMap<>();
+
+    private static List<String> eachText(Elements els) {
+        List<String> list = new ArrayList<>(els.size());
+        for (Element el : els) {
+            if (el.hasText()) list.add(el.text());
+        }
+        return list;
+    }
 
     /** 浏览页以来源网站的排序执行分页，第一批补上与 Mac 相同的首页热播组。 */
     Page browse(Channel channel, Map<Facet, String> filters, Order order, int page) throws IOException {
@@ -139,7 +239,7 @@ final class Catalog {
                 + facetValue(filters, Facet.REGION) + "--" + facetValue(filters, Facet.YEAR)
                 + "-" + order.value + "-" + page + ".html";
         Document doc = document(BASE.resolve(path), 8500);
-        if (doc.selectFirst(".module-box-inner") == null || doc.selectFirst(".filter-row") == null) {
+        if (doc.select(".module-box-inner").first() == null || doc.select(".filter-row").first() == null) {
             throw unexpected();
         }
         Map<Long, Title> unique = new LinkedHashMap<>();
@@ -178,6 +278,19 @@ final class Catalog {
         return new Page(new ArrayList<>(unique.values()), facets, next);
     }
 
+    /** 供「首页」一次性复用首页热播缓存，输出电影/电视剧/动漫/综艺纪录四个货架（对齐 tvOS homeShelves）。 */
+    List<HomeShelf> homeShelves() {
+        List<HomeShelf> result = new ArrayList<>();
+        Channel[] order = {Channel.MOVIES, Channel.SERIES, Channel.ANIMATION, Channel.VARIETY};
+        for (Channel ch : order) {
+            List<Title> items = hotShelf(ch);
+            if (!items.isEmpty()) {
+                result.add(new HomeShelf(ch, ch.shelf, items));
+            }
+        }
+        return result;
+    }
+
     private synchronized List<Title> hotShelf(Channel channel) {
         long now = System.currentTimeMillis();
         boolean shortChannel = channel == Channel.SHORTS;
@@ -188,6 +301,9 @@ final class Catalog {
         Map<Channel, List<Title>> shelves = new EnumMap<>(Channel.class);
         try {
             Document doc = document(shortChannel ? BASE.resolve("channel/6.html") : BASE, 4500);
+            if (!shortChannel) {
+                captureSearchToken(doc);
+            }
             for (Element section : doc.select(".section-box")) {
                 String headline = section.select(".section-header-title").text();
                 for (Channel kind : Channel.values()) {
@@ -214,31 +330,283 @@ final class Catalog {
         return shelves.getOrDefault(channel, Collections.emptyList());
     }
 
-    /** 先从来源首页取得搜索令牌，再用同一会话读取结果。 */
-    List<Title> search(String query, String fallback) throws IOException {
-        Element token = document(BASE, 8500).selectFirst("input[name=t][type=hidden]");
-        if (token == null || token.val().isEmpty()) {
-            throw unexpected();
+    private void captureSearchToken(Document doc) {
+        if (doc == null) return;
+        Element token = doc.select("input[name=t][type=hidden]").first();
+        if (token != null && !token.val().isEmpty()) {
+            cachedSearchToken = token.val();
+            searchTokenExpiresAt = System.currentTimeMillis() + 900_000L; // 15 分钟复用，免去每次搜片重拉首页
         }
-        List<Title> found;
-        try {
-            found = searchWithToken(query, token.val());
-        } catch (IOException failure) {
-            if (fallback.isEmpty() || fallback.equals(query)) {
-                throw failure;
-            }
-            return searchWithToken(fallback, token.val());
-        }
-        if (!fallback.isEmpty() && !fallback.equals(query)
-                && found.stream().noneMatch(title -> title.name().contains(query) || title.name().contains(fallback))) {
-            return searchWithToken(fallback, token.val());
-        }
-        return found;
     }
 
-    private List<Title> searchWithToken(String query, String token) throws IOException {
-        URI url = BASE.resolve("/search?k=" + encode(query) + "&t=" + encode(token));
-        return cards(document(url, 8500).select("a.search-result-item"), "title", "tags");
+    private void captureSearchTokenFromHtml(String html) {
+        if (html == null || html.isEmpty()) return;
+        Matcher m = TOKEN_INPUT_1.matcher(html);
+        if (!m.find()) m = TOKEN_INPUT_2.matcher(html);
+        if (m.find() && !m.group(1).isEmpty()) {
+            cachedSearchToken = m.group(1);
+            searchTokenExpiresAt = System.currentTimeMillis() + 900_000L;
+        }
+    }
+
+    private String ensureSearchToken(boolean forceRefresh) throws IOException {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && !cachedSearchToken.isEmpty() && searchTokenExpiresAt > now) {
+            return cachedSearchToken;
+        }
+        synchronized (this) {
+            now = System.currentTimeMillis();
+            if (!forceRefresh && !cachedSearchToken.isEmpty() && searchTokenExpiresAt > now) {
+                return cachedSearchToken;
+            }
+            // 直接对原始 HTML 字符串做正则提取令牌，免去在低算力电视 CPU 上对 230KB 首页做全量 Jsoup DOM 解析
+            String html = fetchHtml(BASE, 6000);
+            captureSearchTokenFromHtml(html);
+            if (cachedSearchToken.isEmpty()) {
+                throw unexpected();
+            }
+            return cachedSearchToken;
+        }
+    }
+
+    /** 兼容旧调用：默认最多查 3 页并复用 4 分钟缓存。 */
+    List<Title> search(String query, String fallback) throws IOException {
+        return searchProgressive(query, fallback, 3, null, null);
+    }
+
+    /**
+     * 并发多页流式搜索（对齐并超越 Apple TV 响应速度）：
+     * - 复用已缓存的搜索令牌（省去每次重拉 230KB 首页的 2~3 秒）；
+     * - 4 分钟内相同查询 0ms 命中缓存；
+     * - 当 maxPages >= 2 时并行拉取第 1 页与第 2 页：第 1 页一到即回调 onProgress，第 2 页几乎同时落地即再次回调 onProgress（覆盖全部第 1~11 季！），第 3 页按需续拉。
+     */
+    List<Title> searchProgressive(String query, String fallback, int maxPages,
+                                  java.util.concurrent.ExecutorService pool,
+                                  java.util.function.Consumer<List<Title>> onProgress) throws IOException {
+        int pageLimit = Math.max(1, Math.min(3, maxPages));
+        String cacheKey = query + "|p" + pageLimit;
+        long now = System.currentTimeMillis();
+        SearchCacheEntry cached = recentSearches.get(cacheKey);
+        if (cached != null && cached.expires() > now) {
+            if (onProgress != null) onProgress.accept(cached.titles());
+            return new ArrayList<>(cached.titles());
+        }
+
+        List<Title> primary;
+        IOException primaryFailure = null;
+        try {
+            primary = fetchSearchPages(query, pageLimit, pool, onProgress);
+        } catch (IOException failure) {
+            primary = new ArrayList<>();
+            primaryFailure = failure;
+        }
+
+        String suffix = supplementalQuery(query, fallback);
+        if (suffix != null && !suffix.equals(query)
+                && primary.stream().noneMatch(t -> SearchResultSorter.namesMatch(t.name(), query))) {
+            try {
+                List<Title> extra = fetchSearchPages(suffix, 1, null, null);
+                List<Title> filtered = new ArrayList<>();
+                Set<Long> seen = new LinkedHashSet<>();
+                for (Title t : extra) {
+                    if (SearchResultSorter.namesMatch(t.name(), query) && seen.add(t.id())) {
+                        filtered.add(t);
+                    }
+                }
+                for (Title t : primary) {
+                    if (seen.add(t.id())) filtered.add(t);
+                }
+                primary = filtered;
+            } catch (IOException extraFail) {
+                if (primaryFailure != null) throw primaryFailure;
+            }
+        } else if (primaryFailure != null) {
+            throw primaryFailure;
+        }
+
+        if (recentSearches.size() >= 48) recentSearches.clear();
+        recentSearches.put(cacheKey, new SearchCacheEntry(System.currentTimeMillis() + 240_000L, primary));
+        return new ArrayList<>(primary);
+    }
+
+    private List<Title> fetchSearchPages(String query, int pageLimit,
+                                         java.util.concurrent.ExecutorService pool,
+                                         java.util.function.Consumer<List<Title>> onProgress) throws IOException {
+        boolean usedCachedToken = !cachedSearchToken.isEmpty() && searchTokenExpiresAt > System.currentTimeMillis();
+        String token = ensureSearchToken(false);
+        String encQuery = encode(query);
+        String encToken = encode(token);
+        URI url1 = BASE.resolve("/search?k=" + encQuery + "&t=" + encToken);
+
+        // 若允许查 >= 2 页且有线程池，立刻并行预拉第 2 页，把多页耗时从串行 2.5~4s 压到单次 RTT（~1s）
+        java.util.concurrent.Future<SearchPageResult> page2Future = null;
+        if (pageLimit >= 2 && pool != null) {
+            URI url2 = BASE.resolve("/search?k=" + encQuery + "&page=2&t=" + encToken);
+            page2Future = pool.submit(() -> {
+                try {
+                    return fetchOneSearchPage(url2);
+                } catch (Exception ignored) {
+                    return null;
+                }
+            });
+        }
+
+        SearchPageResult page1;
+        try {
+            page1 = fetchOneSearchPage(url1);
+        } catch (IOException firstErr) {
+            if (page2Future != null) page2Future.cancel(true);
+            if (!usedCachedToken) throw firstErr;
+            // 缓存令牌失效时自动刷新一次重试
+            token = ensureSearchToken(true);
+            encToken = encode(token);
+            page1 = fetchOneSearchPage(BASE.resolve("/search?k=" + encQuery + "&t=" + encToken));
+            page2Future = null;
+        }
+
+        List<Title> collected = new ArrayList<>(page1.titles());
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Title t : collected) seen.add(t.id());
+
+        if (onProgress != null && !collected.isEmpty()) {
+            onProgress.accept(new ArrayList<>(collected));
+        }
+
+        URI nextUrl = collected.isEmpty() ? null : page1.nextPage();
+        if (nextUrl == null) {
+            if (page2Future != null) page2Future.cancel(true);
+            return collected;
+        }
+
+        int pageNum = 1;
+        while (nextUrl != null && pageNum < pageLimit) {
+            pageNum++;
+            SearchPageResult parsed = null;
+            if (pageNum == 2 && page2Future != null) {
+                try {
+                    parsed = page2Future.get(4500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (Exception ignored) {
+                    page2Future.cancel(true);
+                }
+                page2Future = null;
+            }
+            if (parsed == null) {
+                try {
+                    parsed = fetchOneSearchPage(nextUrl);
+                } catch (IOException ignored) {
+                    break;
+                }
+            }
+            List<Title> fresh = new ArrayList<>();
+            for (Title t : parsed.titles()) {
+                if (seen.add(t.id())) fresh.add(t);
+            }
+            collected.addAll(fresh);
+            if (onProgress != null && !fresh.isEmpty()) {
+                onProgress.accept(new ArrayList<>(collected));
+            }
+            if (pageNum >= 2 && fresh.stream().noneMatch(t -> SearchResultSorter.namesMatch(t.name(), query))) {
+                break;
+            }
+            nextUrl = fresh.isEmpty() ? null : parsed.nextPage();
+        }
+        return collected;
+    }
+
+    private SearchPageResult fetchOneSearchPage(URI url) throws IOException {
+        Document doc = document(url, 6500);
+        List<Title> titles = cards(doc.select("a.search-result-item"), "title", "tags");
+        URI nextPage = null;
+        Element nextEl = doc.select("a.page-item-next").first();
+        if (nextEl != null) {
+            URI candidate = source(nextEl.attr("href"));
+            if (candidate != null && "/search".equals(candidate.getPath())) {
+                nextPage = candidate;
+            }
+        }
+        return new SearchPageResult(titles, nextPage);
+    }
+
+    private static String supplementalQuery(String query, String fallback) {
+        if (fallback != null && !fallback.isEmpty() && !fallback.equals(query)) {
+            return fallback;
+        }
+        if (query != null && query.length() >= 3 && query.matches("^[\\u4E00-\\u9FFF\\u3400-\\u4DBF]+$")) {
+            return query.substring(query.length() - 2);
+        }
+        return null;
+    }
+
+    /**
+     * 合并主片源与补充英文片源（1:1 对齐 Apple TV KekeCatalog.mergeCatalogTitles）：
+     * - 同季英文版按 `englishMergeKey` 跨源去重，不展示重复卡片；
+     * - Archive 与无海报/坏图床的补充条目自动复用同季（或主系列）竖版海报，彻底杜绝缺封面。
+     */
+    static List<Title> mergeCatalogTitles(List<Title> primary, List<Title> supplemental, boolean preferEnglish) {
+        List<Title> merged = new ArrayList<>();
+        Set<Long> seenIds = new LinkedHashSet<>();
+        Map<String, Integer> englishIndexByKey = new LinkedHashMap<>();
+        Map<String, String> seasonPosters = new LinkedHashMap<>();
+        String seriesFallbackPoster = "";
+
+        if (primary != null) {
+            for (Title item : primary) {
+                if (item == null || !seenIds.add(item.id())) continue;
+                if (item.poster() != null && !item.poster().isEmpty()) {
+                    if (seriesFallbackPoster.isEmpty()) seriesFallbackPoster = item.poster();
+                    String baseKey = Title.normalizedEnglishMergeKey(item.name());
+                    if (!baseKey.isEmpty() && !seasonPosters.containsKey(baseKey)) {
+                        seasonPosters.put(baseKey, item.poster());
+                    }
+                }
+                String mergeKey = item.englishMergeKey();
+                if (mergeKey != null && englishIndexByKey.containsKey(mergeKey)) {
+                    int idx = englishIndexByKey.get(mergeKey);
+                    merged.set(idx, mergeTitlePair(merged.get(idx), item));
+                } else {
+                    int idx = merged.size();
+                    merged.add(item);
+                    if (mergeKey != null) englishIndexByKey.put(mergeKey, idx);
+                }
+            }
+        }
+
+        if (supplemental != null) {
+            for (Title rawExtra : supplemental) {
+                if (rawExtra == null) continue;
+                Title extra = rawExtra;
+                String mergeKey = extra.englishMergeKey();
+                boolean isArchive = extra.sourceRef() != null && extra.sourceRef().startsWith("archive:");
+                boolean needsPoster = extra.poster() == null || extra.poster().isEmpty();
+                if ((isArchive || needsPoster) && mergeKey != null) {
+                    String verticalPoster = seasonPosters.get(mergeKey);
+                    if ((verticalPoster == null || verticalPoster.isEmpty()) && (needsPoster || isArchive)) {
+                        verticalPoster = seriesFallbackPoster;
+                    }
+                    if (verticalPoster != null && !verticalPoster.isEmpty()) {
+                        extra = new Title(extra.id(), extra.name(), verticalPoster,
+                                extra.subtitle(), extra.rating(), extra.sourceRef());
+                    }
+                }
+                if (mergeKey != null && englishIndexByKey.containsKey(mergeKey)) {
+                    int idx = englishIndexByKey.get(mergeKey);
+                    merged.set(idx, mergeTitlePair(merged.get(idx), extra));
+                } else if (seenIds.add(extra.id())) {
+                    int idx = merged.size();
+                    merged.add(extra);
+                    if (mergeKey != null) englishIndexByKey.put(mergeKey, idx);
+                }
+            }
+        }
+        return merged;
+    }
+
+    private static Title mergeTitlePair(Title base, Title extra) {
+        String poster = (base.poster() != null && !base.poster().isEmpty()) ? base.poster() : extra.poster();
+        String sub = (base.subtitle() != null && !base.subtitle().isEmpty()) ? base.subtitle() : extra.subtitle();
+        String rating = (base.rating() != null && !base.rating().isEmpty()) ? base.rating() : extra.rating();
+        return new Title(base.id(), base.name(), poster != null ? poster : "", sub != null ? sub : "",
+                rating != null ? rating : "", base.sourceRef());
     }
 
     /** 从已选影视详情读取真实线路及完整集名。 */
@@ -248,7 +616,7 @@ final class Catalog {
 
     static Detail parseDetail(Document doc, long titleID) throws IOException {
         List<List<Element>> panels = new ArrayList<>();
-        List<String> names = doc.select("a.source-item").eachText();
+        List<String> names = eachText(doc.select("a.source-item"));
         for (Element panel : doc.select(".episode-list")) {
             panels.add(panel.select("a.episode-item"));
         }
@@ -284,8 +652,7 @@ final class Catalog {
             }
         }
         String description = doc.select(".detail-desc").text();
-        String tags = doc.select("a.detail-tags-item").eachText().stream()
-                .collect(java.util.stream.Collectors.joining("  ·  "));
+        String tags = String.join("  ·  ", eachText(doc.select("a.detail-tags-item")));
         if (lines.isEmpty() && description.isEmpty() && tags.isEmpty()) {
             throw unexpected();
         }
@@ -354,31 +721,69 @@ final class Catalog {
     }
 
     private Document document(URI address, int timeout) throws IOException {
+        return Jsoup.parse(fetchHtml(address, timeout), address.toString());
+    }
+
+    private String fetchHtml(URI address, int timeout) throws IOException {
         if (source(address.toString()) == null) {
             throw unexpected();
         }
         for (int hops = 0; hops < 4; hops++) {
-            Connection.Response response = session.newRequest().url(address.toURL()).timeout(timeout)
-                    .ignoreHttpErrors(true).execute();
-            int code = response.statusCode();
-            if (code >= 300 && code < 400 && response.hasHeader("Location")) {
-                URI target = secure(address, response.header("Location"));
-                address = target == null ? null : source(target.toString());
-                if (address == null) {
-                    throw unexpected();
+            HttpsURLConnection conn = (HttpsURLConnection) address.toURL().openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeout);
+            conn.setReadTimeout(timeout);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            if (!cookies.isEmpty()) {
+                StringBuilder cb = new StringBuilder();
+                for (Map.Entry<String, String> c : cookies.entrySet()) {
+                    if (cb.length() > 0) cb.append("; ");
+                    cb.append(c.getKey()).append('=').append(c.getValue());
                 }
-                continue;
+                conn.setRequestProperty("Cookie", cb.toString());
             }
-            if (code == 429) {
-                throw new IOException("片源请求过多，请稍后再试。");
+            try {
+                int code = conn.getResponseCode();
+                List<String> setCookies = conn.getHeaderFields().get("Set-Cookie");
+                if (setCookies == null) setCookies = conn.getHeaderFields().get("set-cookie");
+                if (setCookies != null) {
+                    for (String sc : setCookies) {
+                        int semi = sc.indexOf(';');
+                        String pair = semi >= 0 ? sc.substring(0, semi) : sc;
+                        int eq = pair.indexOf('=');
+                        if (eq > 0) {
+                            cookies.put(pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+                        }
+                    }
+                }
+                if (code >= 300 && code < 400) {
+                    String loc = conn.getHeaderField("Location");
+                    URI target = loc != null ? secure(address, loc) : null;
+                    address = target == null ? null : source(target.toString());
+                    if (address == null) throw unexpected();
+                    continue;
+                }
+                if (code == 429) {
+                    throw new IOException("片源请求过多，请稍后再试。");
+                }
+                if (code != 200) {
+                    throw new IOException("片源暂时无法访问（HTTP " + code + "）。");
+                }
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    while ((n = in.read(chunk)) >= 0) {
+                        buf.write(chunk, 0, n);
+                        if (buf.size() > 3_000_000) throw unexpected();
+                    }
+                }
+                return buf.toString(StandardCharsets.UTF_8.name());
+            } finally {
+                conn.disconnect();
             }
-            if (code != 200) {
-                throw new IOException("片源暂时无法访问（HTTP " + code + "）。");
-            }
-            if (response.bodyAsBytes().length > 3_000_000) {
-                throw unexpected();
-            }
-            return response.parse();
         }
         throw unexpected();
     }

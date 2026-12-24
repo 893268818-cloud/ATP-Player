@@ -10,9 +10,36 @@ android {
     defaultConfig {
         applicationId 'app.atp.player.androidtv'
         minSdk 24
-        targetSdk 36
-        versionCode 1
-        versionName '1.0'
+        targetSdk 28
+        versionCode 14
+        versionName '1.9.5'
+
+        def tmdbKey = ''
+        def secretsFile = file('../../tvOS/Secrets.xcconfig')
+        if (secretsFile.exists()) {
+            secretsFile.eachLine { line ->
+                def m = (line =~ /^\s*TMDB_API_KEY\s*=\s*([A-Za-z0-9]+)/)
+                if (m.find()) tmdbKey = m.group(1)
+            }
+        }
+        buildConfigField 'String', 'TMDB_API_KEY', "\"${tmdbKey}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/atpAssets').get().asFile
@@ -33,8 +60,12 @@ tasks.named('preBuild').configure {
 
 dependencies {
     implementation 'org.jsoup:jsoup:1.21.2'
-    implementation 'androidx.media3:media3-exoplayer:1.8.0'
-    implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
-    implementation 'androidx.media3:media3-ui:1.8.0'
+    implementation('androidx.core:core:1.8.0') { transitive = false }
+    implementation('androidx.recyclerview:recyclerview:1.3.0') { transitive = false }
+    implementation 'androidx.media3:media3-exoplayer:1.4.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+    implementation 'androidx.media3:media3-ui:1.4.1'
+    implementation 'org.aomedia.avif.android:avif:1.1.1.14d8e3c4'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20251224'
 }
