@@ -409,16 +409,16 @@ final class DownloadsWindowController: NSWindowController, NSWindowDelegate {
 
     private let urlField = NSTextField()
     private let locationField = NSTextField()
-    private let startButton = LiquidGlassButton(title: "开始下载", variant: .primary, radius: 13.0, fontSize: 13.0, weight: .bold)
-    private let chooseButton = LiquidGlassButton(title: "选择位置…", variant: .glass, radius: 13.0, fontSize: 13.0)
+    private let startButton = LiquidGlassButton(title: "开始下载", variant: .primary, radius: 10.0, fontSize: 13.0, weight: .semibold)
+    private let chooseButton = LiquidGlassButton(title: "选择位置…", variant: .glass, radius: 10.0, fontSize: 13.0)
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private let emptyLabel = NSTextField(labelWithString: "还没有下载任务。粘贴链接或从片库点击「下载」即可开始。")
     private let listStack = NSStackView()
-    private let cancelButton = LiquidGlassButton(title: "取消任务", variant: .glass, radius: 12.0)
-    private let openFileButton = LiquidGlassButton(title: "打开文件", variant: .glass, radius: 12.0)
-    private let openFolderButton = LiquidGlassButton(title: "打开文件夹", variant: .glass, radius: 12.0)
-    private let clearDoneButton = LiquidGlassButton(title: "移除已完成", variant: .glass, radius: 12.0)
-    private let closeButton = LiquidGlassButton(title: "关闭", variant: .glass, radius: 12.0)
+    private let cancelButton = LiquidGlassButton(title: "取消任务", variant: .glass, radius: 9.0)
+    private let openFileButton = LiquidGlassButton(title: "打开文件", variant: .glass, radius: 9.0)
+    private let openFolderButton = LiquidGlassButton(title: "打开文件夹", variant: .glass, radius: 9.0)
+    private let clearDoneButton = LiquidGlassButton(title: "移除已完成", variant: .glass, radius: 9.0)
+    private let closeButton = LiquidGlassButton(title: "关闭", variant: .glass, radius: 9.0)
 
     init(backend: BackendProcess) {
         self.backend = backend
@@ -553,7 +553,7 @@ final class DownloadsWindowController: NSWindowController, NSWindowDelegate {
         tasksBox.layer?.cornerRadius = 12
         tasksBox.layer?.cornerCurve = .continuous
         tasksBox.layer?.borderWidth = 1
-        tasksBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
+        tasksBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.085).cgColor
         tasksBox.layer?.masksToBounds = true
         tasksBox.translatesAutoresizingMaskIntoConstraints = false
 
@@ -645,11 +645,11 @@ final class DownloadsWindowController: NSWindowController, NSWindowDelegate {
         box.wantsLayer = true
         box.layer?.backgroundColor = (readOnly
             ? ATPTheme.bgSurface
-            : NSColor(srgbRed: 24.0 / 255.0, green: 26.0 / 255.0, blue: 32.0 / 255.0, alpha: 0.92)).cgColor
-        box.layer?.cornerRadius = 11
+            : NSColor(srgbRed: 22.0 / 255.0, green: 24.0 / 255.0, blue: 29.0 / 255.0, alpha: 0.92)).cgColor
+        box.layer?.cornerRadius = 10
         box.layer?.cornerCurve = .continuous
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
         box.translatesAutoresizingMaskIntoConstraints = false
         box.setContentHuggingPriority(.init(1), for: .horizontal)
         box.setContentCompressionResistancePriority(.init(1), for: .horizontal)

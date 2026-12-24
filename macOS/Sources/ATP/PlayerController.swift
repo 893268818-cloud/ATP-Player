@@ -22,16 +22,16 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
     let placeholderLabel = NSTextField(labelWithString: "")
     let topHUD = PlayerTopHUDView()
     let bottomHUD = PlayerBottomHUDView()
+    let statusPill = HUDStatusPillView()
+    let hoverPill = HUDHoverPillView()
 
     private let backend: BackendProcess
     private let settings: PlayerSettings
     private let mpv = MPVPlayerEngine()
 
     private var topLeading: NSLayoutConstraint!
-    private var topTrailing: NSLayoutConstraint!
     private var topOffset: NSLayoutConstraint!
-    private var botLeading: NSLayoutConstraint!
-    private var botTrailing: NSLayoutConstraint!
+    private var botBottom: NSLayoutConstraint!
 
     // 外部回调（与 MainWindowController 通信）
     var onBackToLibrary: ((String?, String?) -> Void)?
@@ -128,8 +128,8 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         buildViewHierarchy()
         wireControls()
         syncVolumeUI()
-        syncSpeedUI()
-        syncAutoLineUI()
+        syncSettingsUI()
+        syncLineUI()
         syncSkipAdsUI()
 
         saveTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
@@ -160,13 +160,15 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
 
         view.addSubview(placeholderContainer)
         view.addSubview(topHUD)
+        view.addSubview(statusPill)
         view.addSubview(bottomHUD)
+        view.addSubview(hoverPill)
 
-        topLeading = topHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
-        topTrailing = topHUD.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
-        topOffset = topHUD.topAnchor.constraint(equalTo: view.topAnchor, constant: 6)
-        botLeading = bottomHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
-        botTrailing = bottomHUD.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        topLeading = topHUD.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 78)
+        topOffset = topHUD.topAnchor.constraint(equalTo: view.topAnchor, constant: 8)
+        botBottom = bottomHUD.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -28)
+        let preferredBotWidth = bottomHUD.widthAnchor.constraint(equalToConstant: 500)
+        preferredBotWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             placeholderContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -179,9 +181,17 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
             placeholderLabel.leadingAnchor.constraint(greaterThanOrEqualTo: placeholderContainer.leadingAnchor, constant: 32),
             placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: placeholderContainer.trailingAnchor, constant: -32),
 
-            topLeading, topTrailing, topOffset,
-            botLeading, botTrailing,
-            bottomHUD.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16),
+            topLeading, topOffset,
+            topHUD.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+
+            bottomHUD.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            preferredBotWidth,
+            bottomHUD.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+            bottomHUD.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+            botBottom,
+
+            statusPill.centerXAnchor.constraint(equalTo: bottomHUD.centerXAnchor),
+            statusPill.bottomAnchor.constraint(equalTo: bottomHUD.topAnchor, constant: -10),
         ])
     }
 
@@ -220,22 +230,28 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         topHUD.backButton.onClick = { [weak self] in self?.returnToLibrary() }
         topHUD.onDragWindow = { [weak self] ev in self?.onWindowDrag?(ev) }
         topHUD.onZoomWindow = { [weak self] in self?.onWindowZoom?() }
-        topHUD.lineButton.onClick = { [weak self] in self?.showLineMenu() }
-        topHUD.autoLineButton.onClick = { [weak self] in self?.toggleAutoLine() }
-        topHUD.skipAdsButton.onClick = { [weak self] in self?.showSkipAdsMenu() }
-        topHUD.prevButton.onClick = { [weak self] in self?.playSibling(next: false) }
-        topHUD.nextButton.onClick = { [weak self] in self?.playSibling(next: true) }
-        topHUD.downloadButton.onClick = { [weak self] in self?.downloadCurrent() }
-        topHUD.fullscreenButton.onClick = { [weak self] in self?.onToggleFullscreen?() }
+        topHUD.backButton.onHoverChanged = { [weak self] btn, entering in
+            self?.handleButtonHover(btn, entering: entering, below: true)
+        }
 
         bottomHUD.pauseButton.onClick = { [weak self] in self?.togglePause() }
+        bottomHUD.prevButton.onClick = { [weak self] in self?.playSibling(next: false) }
+        bottomHUD.nextButton.onClick = { [weak self] in self?.playSibling(next: true) }
         bottomHUD.muteButton.onClick = { [weak self] in self?.toggleMute() }
-        bottomHUD.speedButton.onClick = { [weak self] in self?.showSpeedMenu() }
-        bottomHUD.qualityButton.onClick = { [weak self] in self?.showQualityMenu() }
-        bottomHUD.audioButton.onClick = { [weak self] in self?.showAudioMenu() }
-        bottomHUD.subButton.onClick = { [weak self] in self?.showSubMenu() }
+        bottomHUD.lineButton.onClick = { [weak self] in self?.showLineMenu() }
+        bottomHUD.skipAdsButton.onClick = { [weak self] in self?.showSkipAdsMenu() }
+        bottomHUD.settingsButton.onClick = { [weak self] in self?.showSettingsMenu() }
+        bottomHUD.downloadButton.onClick = { [weak self] in self?.downloadCurrent() }
+        bottomHUD.fullscreenButton.onClick = { [weak self] in self?.onToggleFullscreen?() }
+
+        for btn in bottomHUD.allHoverButtons {
+            btn.onHoverChanged = { [weak self] button, entering in
+                self?.handleButtonHover(button, entering: entering, below: false)
+            }
+        }
 
         bottomHUD.seekSlider.onDragBegan = { [weak self] in
+            self?.hoverPill.hide()
             self?.updateBufferSwitchTimer()
             self?.scheduleChromeHide()
         }
@@ -253,16 +269,29 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         }
     }
 
+    private func handleButtonHover(_ button: LiquidGlassButton, entering: Bool, below: Bool) {
+        if entering && hudVisible && openMenuCount == 0 && !button.isHidden,
+           let label = button.hoverLabel, !label.isEmpty {
+            hoverPill.show(text: label, anchor: button, in: view, below: below)
+        } else {
+            hoverPill.hide()
+        }
+    }
+
+    private func setTransientStatus(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        statusPill.text = trimmed.isEmpty ? nil : trimmed
+        statusPill.alphaValue = (hudVisible && !trimmed.isEmpty) ? 1.0 : 0.0
+    }
+
     // MARK: - 外部入口
 
     func syncFullscreenLayout(_ fullscreen: Bool) {
-        let mx: CGFloat = fullscreen ? 20 : 16
-        topLeading.constant = mx
-        topTrailing.constant = -mx
-        topOffset.constant = fullscreen ? 14 : 6
-        botLeading.constant = mx
-        botTrailing.constant = -mx
-        topHUD.setFullscreen(fullscreen)
+        topLeading.constant = fullscreen ? 20 : 78
+        topOffset.constant = fullscreen ? 16 : 8
+        botBottom.constant = fullscreen ? -36 : -28
+        bottomHUD.setFullscreen(fullscreen)
+        hoverPill.hide()
         scheduleChromeHide()
     }
 
@@ -316,7 +345,8 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         resetTimeline()
         placeholderLabel.stringValue = ""
         placeholderContainer.isHidden = false
-        bottomHUD.statusLabel.stringValue = "等待播放"
+        setTransientStatus(nil)
+        hoverPill.hide()
 
         let selTitleID = onlineDetails?.title.id
         let selLineID = onlineLine?.id
@@ -448,7 +478,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         currentVariants = []
         currentVariantURL = ""
         currentQualitySummary = ""
-        syncQualityButton()
+        syncSettingsUI()
         resetMarqueeState()
 
         let label = info.label.isEmpty ? info.name : "\(info.name) · \(info.label)"
@@ -487,7 +517,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         currentVariants = []
         currentVariantURL = ""
         currentQualitySummary = ""
-        syncQualityButton()
+        syncSettingsUI()
         resetMarqueeState()
         mpv.stop()
         resetTimeline()
@@ -510,32 +540,23 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         onlineTriedLines.insert(line.id)
         openSingleOnlineEpisode(ep)
         if !message.isEmpty {
-            bottomHUD.statusLabel.stringValue = message
+            setTransientStatus(message)
         }
     }
 
     private func preparePlayerChrome(label: String, hasPrevious: Bool, hasNext: Bool) {
-        topHUD.downloadButton.isEnabled = false
+        bottomHUD.downloadButton.isHidden = true
+        bottomHUD.downloadButton.isEnabled = false
         topHUD.titleLabel.stringValue = label
         topHUD.titleLabel.toolTip = label
-        topHUD.prevButton.isEnabled = hasPrevious
-        topHUD.nextButton.isEnabled = hasNext
+        bottomHUD.setEpisodeNavigation(hasPrevious: hasPrevious, hasNext: hasNext)
 
         let isOnline = (onlineLine != nil)
-        topHUD.lineButton.isHidden = !isOnline
-        topHUD.autoLineButton.isHidden = !isOnline
-        topHUD.skipAdsButton.isHidden = false
-        topHUD.separator.isHidden = false
+        bottomHUD.lineButton.isHidden = !isOnline
+        bottomHUD.lineButton.isEnabled = isOnline
+        syncLineUI()
         syncSkipAdsUI()
-
-        if let line = onlineLine {
-            let probed = lineProbeHistory[line.id]
-            let qBadge = (probed?.playable == true && !(probed?.qualityLabel.isEmpty ?? true)) ? " · \(probed!.qualityLabel)" : ""
-            topHUD.lineButton.title = "线路 · \(line.name)\(qBadge) ▾"
-            let extra = (probed?.playable == true && !(probed?.summary.isEmpty ?? true)) ? "（\(probed!.summary)）" : ""
-            topHUD.lineButton.toolTip = "当前线路 \(line.name)\(extra)"
-            topHUD.autoLineButton.isEnabled = !backupEpisodes().isEmpty
-        }
+        syncSettingsUI()
 
         setChromeVisible(true)
         onTitleChanged?("\(label) · ATP")
@@ -553,7 +574,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
             }
             singleResolver = r
         }
-        bottomHUD.statusLabel.stringValue = "正在打开 \(ep.label)…"
+        setTransientStatus("正在打开 \(ep.label)…")
         singleResolver?.open(ep)
     }
 
@@ -588,7 +609,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         probeCollectTimer = nil
         probeStartedAt = Date()
         probeFailure = nil
-        bottomHUD.statusLabel.stringValue = "正在多路侦测清晰度与网速（\(choices.count) 路）…"
+        setTransientStatus("正在多路侦测清晰度与网速（\(choices.count) 路）…")
 
         for choice in choices {
             let resolver = OnlineResolver(backend: backend)
@@ -680,7 +701,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         if let result, result.playable {
             probeResults[line.id] = (line, index, result)
             if !result.summary.isEmpty {
-                bottomHUD.statusLabel.stringValue = "已测得 \(line.name)（\(result.summary)），正在择优…"
+                setTransientStatus("已测得 \(line.name)（\(result.summary)），正在择优…")
             }
             let hasPending4K = activeResolvers.values.contains { $0.line.qualityHint >= 4 }
             let allDone = activeResolvers.isEmpty && probeInflightStreams == 0
@@ -748,7 +769,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         let elapsed = Date().timeIntervalSince(probeStartedAt)
         ATPLog.info("多路优选 \(best.line.name)（\(currentQualitySummary.isEmpty ? "默认画质" : currentQualitySummary)），总耗时 \(String(format: "%.2f", elapsed)) 秒")
         preparePlayerChrome(label: ep.label, hasPrevious: best.index > 0, hasNext: best.index + 1 < best.line.episodes.count)
-        syncQualityButton()
+        syncSettingsUI()
         handleOnlineURLReady(episode: ep, address: best.result.sourceURL, prefetched: best.result, forcedVariantURL: "")
     }
 
@@ -780,7 +801,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         if isRemoteHLS {
             let gen = adFilterGeneration
             let skipAds = settings.skipAds
-            bottomHUD.statusLabel.stringValue = skipAds ? "正在解析清晰度并过滤插播广告…" : "正在解析清晰度与播放地址…"
+            setTransientStatus(skipAds ? "正在解析清晰度并过滤插播广告…" : "正在解析清晰度与播放地址…")
             Task { @MainActor in
                 var playURL = targetURL
                 if let probed = try? await backend.probeStream(
@@ -800,9 +821,8 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                         self.currentVariantURL = probed.playURL
                         self.currentQualitySummary = probed.summary
                         playURL = probed.playURL
-                        let qBadge = probed.qualityLabel.isEmpty ? "" : " · \(probed.qualityLabel)"
-                        self.topHUD.lineButton.title = "线路 · \(line.name)\(qBadge) ▾"
-                        self.syncQualityButton()
+                        self.syncLineUI()
+                        self.syncSettingsUI()
                     }
                     if skipAds && !probed.cleanPlaylistPath.isEmpty {
                         playURL = self.backend.absoluteURL(forCleanPath: probed.cleanPlaylistPath)
@@ -838,12 +858,14 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
     ) {
         currentURL = url
         self.resumeKey = resumeKey
-        topHUD.downloadButton.isEnabled = detectLinkKind(onlineSourceURL.isEmpty ? url : onlineSourceURL) != .invalid
+        let canDownload = detectLinkKind(onlineSourceURL.isEmpty ? url : onlineSourceURL) != .invalid
+        bottomHUD.downloadButton.isHidden = !canDownload
+        bottomHUD.downloadButton.isEnabled = canDownload
         resetTimeline()
         loading = true
         placeholderLabel.stringValue = "正在缓冲视频…"
         placeholderContainer.isHidden = false
-        bottomHUD.statusLabel.stringValue = "正在打开 \(title)…"
+        setTransientStatus("正在打开 \(title)…")
 
         let loadTag = adFilterGeneration
         Task { @MainActor in
@@ -912,10 +934,10 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                 syncVolumeUI()
             }
             return
-        case "speed":
+            case "speed":
             if let s = value.doubleValue, s > 0 {
                 playbackSpeed = s
-                syncSpeedUI()
+                syncSettingsUI()
             }
             return
         case "track-list":
@@ -932,16 +954,16 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                         selected: d["selected"]?.boolValue ?? false
                     )
                 }
-                syncTrackButtons()
+                syncSettingsUI()
             }
             return
         case "aid":
             audioID = value.intValue
-            syncTrackButtons()
+            syncSettingsUI()
             return
         case "sid":
             subID = value.intValue
-            syncTrackButtons()
+            syncSettingsUI()
             return
         case "duration":
             duration = max(0, value.doubleValue ?? 0)
@@ -968,7 +990,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
             updateStatusLabel()
         case "pause":
             paused = value.boolValue ?? false
-            bottomHUD.pauseButton.title = paused ? "播放" : "暂停"
+            bottomHUD.setPaused(paused)
             updateStatusLabel()
             scheduleChromeHide()
         case "paused-for-cache":
@@ -1022,8 +1044,8 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
             }
         }
         scheduleChromeHide()
-        if topHUD.nextButton.isEnabled {
-            bottomHUD.statusLabel.stringValue = "即将播放下一集…"
+        if !bottomHUD.nextButton.isHidden && bottomHUD.nextButton.isEnabled {
+            setTransientStatus("即将播放下一集…")
             placeholderLabel.stringValue = "即将播放下一集…"
             placeholderContainer.isHidden = false
             nextTimer?.invalidate()
@@ -1032,7 +1054,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                 self.playSibling(next: true)
             }
         } else {
-            bottomHUD.statusLabel.stringValue = "播放完毕"
+            setTransientStatus("播放完毕")
         }
     }
 
@@ -1043,7 +1065,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
     func mpvSeekFailed(_ message: String) {
         seekTarget = nil
         seekTimer?.invalidate()
-        bottomHUD.statusLabel.stringValue = message
+        setTransientStatus(message)
         updateBufferSwitchTimer()
     }
 
@@ -1070,7 +1092,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                 }
             }
             if canSwitch && !backups.isEmpty {
-                finalMessage += " 可在播放栏手动换线。"
+                finalMessage += " 可在控制条「线路」手动切换。"
             }
         }
         loading = false
@@ -1079,7 +1101,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         bottomHUD.seekSlider.isEnabled = false
         placeholderLabel.stringValue = finalMessage
         placeholderContainer.isHidden = false
-        bottomHUD.statusLabel.stringValue = finalMessage
+        setTransientStatus(finalMessage)
         setChromeVisible(true)
     }
 
@@ -1293,7 +1315,7 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         currentVariants = []
         currentVariantURL = ""
         currentQualitySummary = ""
-        syncQualityButton()
+        syncSettingsUI()
         Task { await backend.clearCleanPlaylists() }
     }
 
@@ -1348,8 +1370,10 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         if visible {
             topHUD.isHidden = false
             bottomHUD.isHidden = false
+            if statusPill.hasText { statusPill.isHidden = false }
             restoreCursorIfNeeded()
         } else {
+            hoverPill.hide()
             chromeHiddenAt = ProcessInfo.processInfo.systemUptime
             lastPointerScreen = NSEvent.mouseLocation
             hideCursorIfNeeded()
@@ -1358,24 +1382,50 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
             ctx.duration = 0.18
             topHUD.animator().alphaValue = visible ? 1.0 : 0.0
             bottomHUD.animator().alphaValue = visible ? 1.0 : 0.0
+            if statusPill.hasText {
+                statusPill.animator().alphaValue = visible ? 1.0 : 0.0
+            }
         }, completionHandler: { [weak self] in
             guard let self, !self.hudVisible else { return }
             self.topHUD.isHidden = true
             self.bottomHUD.isHidden = true
+            self.statusPill.isHidden = true
         })
         onHUDVisibilityChanged?(visible)
     }
 
     private func hideCursorIfNeeded() {
-        guard !cursorHidden, isPlayerActive(), view.window?.isKeyWindow == true else { return }
-        NSCursor.hide()
+        guard !cursorHidden, canHideCursorNow() else { return }
+        // 用系统原生的“移动即恢复”隐藏机制：不依赖引用计数，指针一旦移动会由 WindowServer 自动恢复显示。
+        NSCursor.setHiddenUntilMouseMoves(true)
         cursorHidden = true
     }
 
-    private func restoreCursorIfNeeded() {
+    func restoreCursorIfNeeded() {
         guard cursorHidden else { return }
-        NSCursor.unhide()
+        NSCursor.setHiddenUntilMouseMoves(false)
         cursorHidden = false
+    }
+
+    private func canHideCursorNow() -> Bool {
+        guard let win = view.window else { return false }
+        let screenPt = NSEvent.mouseLocation
+        let winPt = win.convertPoint(fromScreen: screenPt)
+        let localPt = view.convert(winPt, from: nil)
+        // 窗口模式下略微内缩，避免指针停在边框缩放热区时被隐藏。
+        let hitBounds = isFullscreen() ? view.bounds : view.bounds.insetBy(dx: 4, dy: 4)
+        let topmostWindowNumber = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
+        return canHideCursor(
+            inPlayer: isPlayerActive(),
+            appActive: NSApp.isActive,
+            windowKey: win.isKeyWindow,
+            windowVisible: win.isVisible,
+            windowMiniaturized: win.isMiniaturized,
+            windowOnActiveSpace: win.isOnActiveSpace,
+            windowNumber: win.windowNumber,
+            topmostWindowNumberAtPointer: topmostWindowNumber,
+            pointerInsidePlayer: hitBounds.contains(localPt)
+        )
     }
 
     // MARK: - 控件 UI 刷新与菜单
@@ -1396,12 +1446,12 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         tracks = []
         audioID = nil
         subID = nil
-        bottomHUD.pauseButton.title = "暂停"
+        bottomHUD.setPaused(false)
         bottomHUD.pauseButton.isEnabled = false
         bottomHUD.seekSlider.isEnabled = false
         bottomHUD.seekSlider.value = 0
-        bottomHUD.clockLabel.stringValue = "00:00 / --:--"
-        syncTrackButtons()
+        bottomHUD.setClock(elapsed: "00:00", total: "--:--")
+        syncSettingsUI()
     }
 
     private func updateSliderAndClock() {
@@ -1412,14 +1462,14 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
         }
         if !bottomHUD.seekSlider.isDragging {
             let totalText = duration > 0 ? formatClock(duration) : "--:--"
-            bottomHUD.clockLabel.stringValue = "\(formatClock(position)) / \(totalText)"
+            bottomHUD.setClock(elapsed: formatClock(position), total: totalText)
         }
     }
 
     private func updateClockLabel(forSliderValue sliderVal: Double) {
         guard duration > 0 else { return }
         let sec = (sliderVal / Self.sliderSteps) * duration
-        bottomHUD.clockLabel.stringValue = "\(formatClock(sec)) / \(formatClock(duration))"
+        bottomHUD.setClock(elapsed: formatClock(sec), total: formatClock(duration))
     }
 
     private func commitSeek(sliderValue: Double) {
@@ -1436,28 +1486,19 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
 
     private func updateStatusLabel() {
         guard playable else { return }
-        let base: String
         if seekTarget != nil || seeking {
-            base = "正在定位…"
+            setTransientStatus("正在定位…")
         } else if buffering {
-            base = "正在缓冲…"
-        } else if paused {
-            base = "已暂停"
+            setTransientStatus("正在缓冲…")
         } else {
-            base = "正在播放"
+            setTransientStatus(nil)
         }
-        if base != "正在播放" {
-            bottomHUD.statusLabel.stringValue = base
-            return
-        }
-        let notes = [currentQualitySummary, adFilterSummary, marqueeSummary].filter { !$0.isEmpty }
-        bottomHUD.statusLabel.stringValue = notes.isEmpty ? base : "\(base) · \(notes.joined(separator: " · "))"
     }
 
     private func showStatusError(_ msg: String) {
         placeholderLabel.stringValue = msg
         placeholderContainer.isHidden = false
-        bottomHUD.statusLabel.stringValue = msg
+        setTransientStatus(msg)
     }
 
     private func setVolumeFromSlider(_ val: Int) {
@@ -1471,81 +1512,70 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
     }
 
     private func syncVolumeUI() {
-        bottomHUD.muteButton.title = (muted || volume == 0) ? "静音" : "音量 \(volume)%"
-        bottomHUD.muteButton.isActiveHighlight = muted
+        bottomHUD.setVolume(volume, muted: muted)
         if !bottomHUD.volumeSlider.isDragging {
             bottomHUD.volumeSlider.value = Double(muted ? 0 : volume)
         }
         bottomHUD.volumeSlider.toolTip = muted ? "已静音 (M)" : "音量 \(volume)% (↑/↓)"
     }
 
-    private func syncSpeedUI() {
-        let formatted = String(format: "%.2f", playbackSpeed)
+    private func formattedSpeed(_ rate: Double) -> String {
+        let formatted = String(format: "%.2f", rate)
             .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
-        bottomHUD.speedButton.title = "\(formatted)x ▾"
-        bottomHUD.speedButton.isActiveHighlight = abs(playbackSpeed - 1.0) > 0.01
+        return "\(formatted)x"
     }
 
-    private func syncAutoLineUI() {
-        let on = settings.autoLine
-        topHUD.autoLineButton.title = "自动选线 · \(on ? "开" : "关")"
-        topHUD.autoLineButton.isActiveHighlight = on
-        topHUD.autoLineButton.toolTip = "起播时多路并发侦测清晰度与网速，自动优选清晰度最高、加载最快的线路，持续缓冲 10 秒时自动换线。"
+    private func syncLineUI() {
+        guard let line = onlineLine else {
+            bottomHUD.lineButton.isHidden = true
+            return
+        }
+        let probed = lineProbeHistory[line.id]
+        let qBadge = (probed?.playable == true && !(probed?.qualityLabel.isEmpty ?? true)) ? " · \(probed!.qualityLabel)" : ""
+        let autoText = settings.autoLine ? " · 自动选线开" : ""
+        bottomHUD.lineButton.hoverLabel = "线路 · \(line.name)\(qBadge)\(autoText)"
+        bottomHUD.lineButton.isActiveHighlight = settings.autoLine
+        bottomHUD.lineButton.isHidden = false
     }
 
     private func syncSkipAdsUI() {
         let hlsOn = (onlineLine != nil) && settings.skipAds
         let mode = settings.marqueeMode
-        let text: String
+        let active = (marqueeActionKind != "none" || hlsOn || mode != "off")
+        bottomHUD.skipAdsButton.symbolName = active ? "shield.lefthalf.filled" : "shield"
+        bottomHUD.skipAdsButton.isActiveHighlight = active
         if marqueeActionKind == "mask" {
-            text = "去广告 · 已遮罩 ▾"
+            bottomHUD.skipAdsButton.hoverLabel = "去广告 · 已遮罩跑马灯"
         } else if marqueeActionKind == "crop" {
-            text = "去广告 · 已裁黑边 ▾"
-        } else if hlsOn || mode != "off" {
-            text = "去广告 · 开 ▾"
+            bottomHUD.skipAdsButton.hoverLabel = "去广告 · 已裁黑边"
+        } else if active {
+            bottomHUD.skipAdsButton.hoverLabel = "去广告 · 已开启"
         } else {
-            text = "去广告 · 关 ▾"
+            bottomHUD.skipAdsButton.hoverLabel = "去广告 · 已关闭"
         }
-        topHUD.skipAdsButton.title = text
-        topHUD.skipAdsButton.isActiveHighlight = (marqueeActionKind != "none" || hlsOn || mode != "off")
-        var tips: [String] = []
-        if onlineLine != nil {
-            tips.append("插播广告过滤：\(settings.skipAds ? "开启" : "关闭")")
-        }
-        tips.append("顶部跑马灯屏蔽：\(MarqueeModes.title(for: mode))")
-        if marqueeActionKind != "none" && marqueeActionTopPct > 0 {
-            tips.append("当前已生效：顶部 \(Int((marqueeActionTopPct * 100).rounded()))%")
-        }
-        topHUD.skipAdsButton.toolTip = tips.joined(separator: "\n")
     }
 
-    private func syncQualityButton() {
-        guard currentVariants.count > 1 else {
-            bottomHUD.qualityButton.isHidden = true
-            return
-        }
-        let active = currentVariants.first(where: { $0.url == currentVariantURL }) ?? currentVariants[0]
-        bottomHUD.qualityButton.title = "画质 · \(active.label) ▾"
-        bottomHUD.qualityButton.isActiveHighlight = (active != currentVariants[0])
-        bottomHUD.qualityButton.isHidden = false
-    }
-
-    private func syncTrackButtons() {
-        let audio = tracks.filter { $0.type == "audio" }
+    private func syncSettingsUI() {
         let subs = tracks.filter { $0.type == "sub" }
-        bottomHUD.audioButton.isEnabled = audio.count > 1
-        bottomHUD.audioButton.toolTip = audio.count > 1 ? "切换音轨（共 \(audio.count) 条）" : "当前视频仅一条音轨"
-        bottomHUD.subButton.isEnabled = !subs.isEmpty
         let subOn = !subs.isEmpty && (subID ?? 0) > 0
-        bottomHUD.subButton.isActiveHighlight = subOn
-        bottomHUD.subButton.toolTip = subs.isEmpty ? "当前视频无内封字幕" : "切换字幕（共 \(subs.count) 条）"
+        let speedChanged = abs(playbackSpeed - 1.0) > 0.01
+        let nonDefaultQuality = currentVariants.count > 1 && currentVariantURL != currentVariants[0].url
+        bottomHUD.settingsButton.isActiveHighlight = speedChanged || subOn || nonDefaultQuality
+
+        var notes: [String] = []
+        if speedChanged { notes.append(formattedSpeed(playbackSpeed)) }
+        if currentVariants.count > 1, let active = currentVariants.first(where: { $0.url == currentVariantURL }) {
+            notes.append(active.label)
+        }
+        if subOn { notes.append("字幕开") }
+        bottomHUD.settingsButton.hoverLabel = notes.isEmpty ? "播放设置" : "播放设置 · \(notes.joined(separator: " · "))"
     }
 
     private func toggleAutoLine() {
         let next = !settings.autoLine
         settings.autoLine = next
-        syncAutoLineUI()
+        syncLineUI()
         if !next && !activeResolvers.isEmpty, let line = onlineLine {
             playOnlineEpisode(line: line, index: onlineIndex, sameEpisode: true)
         }
@@ -1560,13 +1590,15 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
 
     // MARK: - 原生深色弹出菜单
 
-    private func presentMenu(_ menu: NSMenu, below button: NSView) {
+    private func presentMenu(_ menu: NSMenu, from button: NSView) {
+        hoverPill.hide()
         menu.delegate = self
         menu.appearance = NSAppearance(named: .darkAqua)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: button)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 6), in: button)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        hoverPill.hide()
         openMenuCount += 1
         scheduleChromeHide()
     }
@@ -1607,7 +1639,14 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                 })
             }
         }
-        presentMenu(menu, below: topHUD.lineButton)
+        menu.addItem(.separator())
+        let autoItem = makeActionItem("自动选线（多路测速择优）") { [weak self] in
+            self?.toggleAutoLine()
+        }
+        autoItem.state = settings.autoLine ? .on : .off
+        autoItem.isEnabled = !backups.isEmpty
+        menu.addItem(autoItem)
+        presentMenu(menu, from: bottomHUD.lineButton)
     }
 
     private func showSkipAdsMenu() {
@@ -1660,93 +1699,121 @@ final class PlayerController: NSObject, MPVPlayerDelegate, NSMenuDelegate {
                 self?.recheckMarqueeNow()
             })
         }
-        presentMenu(menu, below: topHUD.skipAdsButton)
+        presentMenu(menu, from: bottomHUD.skipAdsButton)
     }
 
-    private func showSpeedMenu() {
+    private func showSettingsMenu() {
         let menu = NSMenu()
+
+        // 倍速
+        let speedItem = NSMenuItem(title: "倍速（\(formattedSpeed(playbackSpeed))）", action: nil, keyEquivalent: "")
+        let speedMenu = NSMenu()
         for rate in Self.speedOptions {
-            let formatted = String(format: "%.2f", rate)
-                .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
-            let item = makeActionItem("\(formatted)x") { [weak self] in
+            let item = makeActionItem(formattedSpeed(rate)) { [weak self] in
                 guard let self else { return }
                 self.playbackSpeed = rate
                 self.mpv.setSpeed(rate)
-                self.syncSpeedUI()
+                self.syncSettingsUI()
             }
             item.state = abs(playbackSpeed - rate) < 0.01 ? .on : .off
-            menu.addItem(item)
+            speedMenu.addItem(item)
         }
-        presentMenu(menu, below: bottomHUD.speedButton)
-    }
+        speedItem.submenu = speedMenu
+        menu.addItem(speedItem)
 
-    private func showQualityMenu() {
-        let menu = NSMenu()
-        for v in currentVariants {
-            let res = (v.width > 0 && v.height > 0) ? " (\(v.width)×\(v.height))" : ""
-            let item = makeActionItem("\(v.label)\(res)") { [weak self] in
-                guard let self, let line = self.onlineLine, !self.onlineSourceURL.isEmpty,
-                      self.onlineIndex < line.episodes.count, v.url != self.currentVariantURL else { return }
-                self.rememberOnlinePosition()
-                self.currentVariantURL = v.url
-                self.syncQualityButton()
-                self.handleOnlineURLReady(
-                    episode: line.episodes[self.onlineIndex],
-                    address: self.onlineSourceURL,
-                    prefetched: nil,
-                    forcedVariantURL: v.url
-                )
+        // 画质（多清晰度时显示）
+        if currentVariants.count > 1 {
+            let active = currentVariants.first(where: { $0.url == currentVariantURL }) ?? currentVariants[0]
+            let qItem = NSMenuItem(title: "画质（\(active.label)）", action: nil, keyEquivalent: "")
+            let qMenu = NSMenu()
+            for v in currentVariants {
+                let res = (v.width > 0 && v.height > 0) ? " (\(v.width)×\(v.height))" : ""
+                let item = makeActionItem("\(v.label)\(res)") { [weak self] in
+                    guard let self, let line = self.onlineLine, !self.onlineSourceURL.isEmpty,
+                          self.onlineIndex < line.episodes.count, v.url != self.currentVariantURL else { return }
+                    self.rememberOnlinePosition()
+                    self.currentVariantURL = v.url
+                    self.syncSettingsUI()
+                    self.handleOnlineURLReady(
+                        episode: line.episodes[self.onlineIndex],
+                        address: self.onlineSourceURL,
+                        prefetched: nil,
+                        forcedVariantURL: v.url
+                    )
+                }
+                item.state = (v.url == currentVariantURL) ? .on : .off
+                qMenu.addItem(item)
             }
-            item.state = (v.url == currentVariantURL) ? .on : .off
-            menu.addItem(item)
+            qItem.submenu = qMenu
+            menu.addItem(qItem)
         }
-        presentMenu(menu, below: bottomHUD.qualityButton)
-    }
 
-    private func showAudioMenu() {
-        let menu = NSMenu()
-        let audio = tracks.filter { $0.type == "audio" }
-        if audio.isEmpty {
-            let empty = NSMenuItem(title: "无可选音轨", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
-        } else {
-            for t in audio {
+        // 音轨
+        let audioTracks = tracks.filter { $0.type == "audio" }
+        let audioItem = NSMenuItem(title: audioTracks.count > 1 ? "音轨" : "音轨（默认）", action: nil, keyEquivalent: "")
+        if audioTracks.count > 1 {
+            let audioMenu = NSMenu()
+            for t in audioTracks {
                 let item = makeActionItem(t.displayLabel(fallbackPrefix: "音轨")) { [weak self] in
                     self?.mpv.setAudioTrack(t.id)
                 }
                 item.state = (t.selected || t.id == audioID) ? .on : .off
-                menu.addItem(item)
+                audioMenu.addItem(item)
             }
-        }
-        presentMenu(menu, below: bottomHUD.audioButton)
-    }
-
-    private func showSubMenu() {
-        let menu = NSMenu()
-        let subs = tracks.filter { $0.type == "sub" }
-        if subs.isEmpty {
-            let empty = NSMenuItem(title: "无可选字幕", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
+            audioItem.submenu = audioMenu
         } else {
+            audioItem.isEnabled = false
+        }
+        menu.addItem(audioItem)
+
+        // 字幕
+        let subTracks = tracks.filter { $0.type == "sub" }
+        let subItem = NSMenuItem(title: subTracks.isEmpty ? "字幕（无内封）" : "字幕", action: nil, keyEquivalent: "")
+        if !subTracks.isEmpty {
+            let subMenu = NSMenu()
             let off = (subID ?? 0) <= 0
             let closeItem = makeActionItem("关闭字幕") { [weak self] in
                 self?.mpv.setSubtitleTrack(nil)
             }
             closeItem.state = off ? .on : .off
-            menu.addItem(closeItem)
-            menu.addItem(.separator())
-            for t in subs {
+            subMenu.addItem(closeItem)
+            subMenu.addItem(.separator())
+            for t in subTracks {
                 let item = makeActionItem(t.displayLabel(fallbackPrefix: "字幕")) { [weak self] in
                     self?.mpv.setSubtitleTrack(t.id)
                 }
                 item.state = (!off && (t.selected || t.id == subID)) ? .on : .off
-                menu.addItem(item)
+                subMenu.addItem(item)
             }
+            subItem.submenu = subMenu
+        } else {
+            subItem.isEnabled = false
         }
-        presentMenu(menu, below: bottomHUD.subButton)
+        menu.addItem(subItem)
+
+        menu.addItem(.separator())
+
+        // 快捷键说明
+        let shortcutsItem = NSMenuItem(title: "播放快捷键", action: nil, keyEquivalent: "")
+        let shortcutsMenu = NSMenu()
+        let lines = [
+            "空格：暂停 / 继续",
+            "← / →：快退 / 快进 10 秒",
+            "↑ / ↓：音量 +5% / -5%",
+            "M：静音开关",
+            "⌃← / ⌃→：上一集 / 下一集",
+            "双击画面 / ⌃⌘F / F11：全屏开关",
+            "Esc：退出全屏或返回片库",
+        ]
+        for line in lines {
+            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            shortcutsMenu.addItem(item)
+        }
+        shortcutsItem.submenu = shortcutsMenu
+        menu.addItem(shortcutsItem)
+
+        presentMenu(menu, from: bottomHUD.settingsButton)
     }
 
     private func makeActionItem(_ title: String, handler: @escaping () -> Void) -> NSMenuItem {

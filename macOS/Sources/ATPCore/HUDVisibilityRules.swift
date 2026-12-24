@@ -55,3 +55,26 @@ public func shouldRevealHUDOnPointerMove(
     }
     return true
 }
+
+/// 仅在播放页激活、应用与窗口处于前台可见状态、且指针确实位于未被遮挡的播放区时才允许隐藏指针。
+public func canHideCursor(
+    inPlayer: Bool,
+    appActive: Bool,
+    windowKey: Bool,
+    windowVisible: Bool,
+    windowMiniaturized: Bool,
+    windowOnActiveSpace: Bool,
+    windowNumber: Int,
+    topmostWindowNumberAtPointer: Int,
+    pointerInsidePlayer: Bool
+) -> Bool {
+    inPlayer
+        && appActive
+        && windowKey
+        && windowVisible
+        && !windowMiniaturized
+        && windowOnActiveSpace
+        && windowNumber > 0
+        && topmostWindowNumberAtPointer == windowNumber
+        && pointerInsidePlayer
+}

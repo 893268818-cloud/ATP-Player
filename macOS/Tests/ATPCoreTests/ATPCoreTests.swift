@@ -92,6 +92,68 @@ final class ATPCoreTests: XCTestCase {
         ))
     }
 
+    func testCanHideCursorOnlyWhenPointerOverUnoccludedActivePlayer() {
+        XCTAssertTrue(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: false
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 99, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: false, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: false, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: false,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: false, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: true, windowOnActiveSpace: true,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: false,
+            windowNumber: 42, topmostWindowNumberAtPointer: 42, pointerInsidePlayer: true
+        ))
+
+        XCTAssertFalse(canHideCursor(
+            inPlayer: true, appActive: true, windowKey: true,
+            windowVisible: true, windowMiniaturized: false, windowOnActiveSpace: true,
+            windowNumber: 0, topmostWindowNumberAtPointer: 0, pointerInsidePlayer: true
+        ))
+    }
+
     func testDecodeOnlineDetailsWithoutExplicitLabelField() throws {
         let json = """
         {

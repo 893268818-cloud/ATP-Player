@@ -3,6 +3,18 @@ import ATPCore
 import Foundation
 import UniformTypeIdentifiers
 
+/// 在系统启动全屏过渡动画前先行卸下空 NSToolbar，避免全屏态残留顶部标题栏窗口。
+private final class MainWindow: NSWindow {
+    var onBeforeEnterFullScreen: (() -> Void)?
+
+    override func toggleFullScreen(_ sender: Any?) {
+        if !styleMask.contains(.fullScreen) {
+            onBeforeEnterFullScreen?()
+        }
+        super.toggleFullScreen(sender)
+    }
+}
+
 /// 沉浸式原生 macOS 主窗口：单窗口双页（片库 WKWebView / 原生 libmpv 播放页），彻底消除 Qt 全屏标题栏问题。
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let toolbarIdentifier = NSToolbar.Identifier("ATPMacImmersiveToolbar")
@@ -16,13 +28,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var showingPlayer: Bool = false
     private var isFullscreen: Bool = false
     private var localEventMonitor: Any?
+    private var appResignObserver: NSObjectProtocol?
 
     init(backend: BackendProcess, settings: PlayerSettings) {
         self.backend = backend
         self.settings = settings
         self.playerController = PlayerController(backend: backend, settings: settings)
 
-        let window = NSWindow(
+        let window = MainWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -41,6 +54,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         super.init(window: window)
         window.delegate = self
+        window.onBeforeEnterFullScreen = { [weak self] in
+            self?.prepareForEnteringFullScreen()
+        }
 
         attachUnifiedToolbar()
         setupViews()
@@ -58,6 +74,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     deinit {
         if let monitor = localEventMonitor {
             NSEvent.removeMonitor(monitor)
+        }
+        if let observer = appResignObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -105,6 +124,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             NSEvent.removeMonitor(monitor)
             localEventMonitor = nil
         }
+        if let observer = appResignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appResignObserver = nil
+        }
         playerController.shutdown()
         downloadsController?.shutdown()
         libraryView.trimCaches()
@@ -125,9 +148,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.titlebarSeparatorStyle = .none
     }
 
+    private func prepareForEnteringFullScreen() {
+        detachToolbarForFullscreen()
+        setTrafficLightsVisible(true)
+    }
+
     private func detachToolbarForFullscreen() {
         guard let window else { return }
-        window.toolbar = nil
+        if window.toolbar != nil {
+            window.toolbar = nil
+        }
+        window.toolbarStyle = .automatic
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
@@ -313,6 +344,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - 键盘与指针事件监听
 
     private func installEventMonitor() {
+        appResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.playerController.restoreCursorIfNeeded()
+        }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved, .leftMouseDown]) { [weak self] event in
             guard let self, let win = self.window, event.window === win else { return event }
             switch event.type {
@@ -405,6 +443,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
 
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        // macOS 27 下 .autoHideMenuBar 会导致顶部菜单栏与全屏标题栏常驻不隐；
+        // AppKit 要求 .hideMenuBar 必须与 .hideDock 配合，同时避免拖拽底部进度条时误触 Dock。
+        [.fullScreen, .hideDock, .hideMenuBar]
+    }
+
     func windowWillEnterFullScreen(_ notification: Notification) {
         isFullscreen = true
         detachToolbarForFullscreen()
@@ -419,6 +466,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         playerController.syncFullscreenLayout(true)
     }
 
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        isFullscreen = false
+        attachUnifiedToolbar()
+        setTrafficLightsVisible(!showingPlayer || playerController.hudVisible)
+        libraryView.syncFullscreenState(false)
+        playerController.syncFullscreenLayout(false)
+    }
+
     func windowWillExitFullScreen(_ notification: Notification) {
         isFullscreen = false
         libraryView.syncFullscreenState(false)
@@ -431,6 +486,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         setTrafficLightsVisible(!showingPlayer || playerController.hudVisible)
         libraryView.syncFullscreenState(false)
         playerController.syncFullscreenLayout(false)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        playerController.restoreCursorIfNeeded()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        playerController.restoreCursorIfNeeded()
     }
 
     func windowWillClose(_ notification: Notification) {

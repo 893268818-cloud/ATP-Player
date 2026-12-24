@@ -123,10 +123,38 @@ PLIST
 echo "==> [5/6] 内置并重定位 libmpv 及全部解码动态库..."
 python3 "$ROOT_DIR/macOS/scripts/bundle_mpv.py" "$LIBMPV_SRC" "$APP_DIR/Contents/Frameworks/mpv"
 
-echo "==> [6/6] 对 ATP.app 做深度签名校验并打包压缩 DMG..."
-find "$APP_DIR/Contents/Resources/atp-server" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'atp-server' -o -name 'Python' \) -print0 \
-  | xargs -0 -I{} codesign --force --sign - "{}" 2>/dev/null || true
-codesign --force --deep --sign - "$APP_DIR"
+echo "==> [6/6] 对 ATP.app 做稳定证书签名校验并打包压缩 DMG..."
+SIGN_IDENTITY="${ATP_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+  if [ -z "$SIGN_IDENTITY" ]; then
+    SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES" | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -n 1)"
+  fi
+fi
+
+if [ -n "$SIGN_IDENTITY" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+  echo "    使用签名证书: $SIGN_IDENTITY"
+  ENTITLEMENTS="$ROOT_DIR/macOS/ATP.entitlements"
+  SIGN_ARGS=(--force --options runtime --timestamp=none --sign "$SIGN_IDENTITY")
+  find "$APP_DIR/Contents/Frameworks/mpv" -type f -name '*.dylib' -print0 \
+    | while IFS= read -r -d '' f; do
+        codesign "${SIGN_ARGS[@]}" "$f"
+      done
+  find "$APP_DIR/Contents/Resources/atp-server" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'Python' \) -print0 \
+    | while IFS= read -r -d '' f; do
+        codesign "${SIGN_ARGS[@]}" "$f"
+      done
+  if [ -f "$APP_DIR/Contents/Resources/atp-server/atp-server" ]; then
+    codesign "${SIGN_ARGS[@]}" --entitlements "$ENTITLEMENTS" "$APP_DIR/Contents/Resources/atp-server/atp-server"
+  fi
+  codesign "${SIGN_ARGS[@]}" --entitlements "$ENTITLEMENTS" "$APP_DIR"
+else
+  echo "    警告：未检测到可用代码签名证书，降级为 ad-hoc 签名 (-)" >&2
+  find "$APP_DIR/Contents/Resources/atp-server" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'atp-server' -o -name 'Python' \) -print0 \
+    | xargs -0 -I{} codesign --force --sign - "{}" 2>/dev/null || true
+  codesign --force --deep --sign - "$APP_DIR"
+fi
 codesign --verify --deep --strict --verbose=1 "$APP_DIR"
 
 DMG_STAGE="$ICON_TMP/dmg"

@@ -1819,7 +1819,6 @@ function renderOnlineEpisodes(content, title, selectLine, enriched, uiState, opt
         : episodes.length > 1 ? `播放 ${ep.episode || `第 ${index + 1} 集`}` : "立即播放";
       playBtn.classList.toggle("has-progress", inProgress && frac > 0);
       replaceRenderedChildren(playBtn,
-        inProgress && frac > 0 ? h("i", { class: "play-progress-fill", style: `width:${Math.round(frac * 100)}%` }) : null,
         svgIcon(ICON_PLAY),
         h("span", {}, label),
         inProgress && frac > 0 ? h("div", { class: "progress" }, h("i", { style: `width:${Math.round(frac * 100)}%` })) : null);
@@ -2773,17 +2772,6 @@ function initTopbarChrome() {
     if (e.button === 3) { e.preventDefault(); navHistory.back(); }
     else if (e.button === 4) { e.preventDefault(); navHistory.forward(); }
   });
-
-  /* 液态玻璃交互光斑随指针微动（Apple Liquid Glass 镜面追光） */
-  const glassSel = ".primary, .ghost, .danger-btn, .play-primary-btn, .watch-toggle-btn, .fav-toggle-btn, .online-back, .spotlight-pick, .shelf-arrow, .ep, .lg-select, .nav a, .icon-link";
-  document.addEventListener("pointermove", (e) => {
-    const el = e.target?.closest?.(glassSel);
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    el.style.setProperty("--gx", `${(((e.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
-    el.style.setProperty("--gy", `${(((e.clientY - rect.top) / rect.height) * 100).toFixed(1)}%`);
-  }, { passive: true });
 }
 
 initTopbarChrome();
