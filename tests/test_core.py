@@ -1,4 +1,5 @@
 import http.client
+import os
 import ssl
 import tempfile
 import unittest
@@ -8,12 +9,21 @@ from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, build_opener
 
+import atp_config
 import hls_adfilter
 import keke_online
 import search_sort
 import tmdb_enricher
 from media_catalog import MediaCatalog, MediaItem
 from resume_store import ResumeStore
+
+
+class WebRenderingTests(unittest.TestCase):
+    def test_cpu_compositing_keeps_existing_flags_and_is_added_once(self):
+        with patch.dict(os.environ, {"QTWEBENGINE_CHROMIUM_FLAGS": "--foo"}):
+            atp_config.configure_web_rendering()
+            atp_config.configure_web_rendering()
+            self.assertEqual(os.environ["QTWEBENGINE_CHROMIUM_FLAGS"], "--foo --disable-gpu-compositing")
 
 
 class StorageTests(unittest.TestCase):

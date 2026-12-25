@@ -44,6 +44,13 @@ def find_tool(name: str) -> str | None:
     return None
 
 
+def configure_web_rendering() -> None:
+    """Windows 上改用 CPU 合成网页：QtWebEngine 的 D3D11 路径会把未画完的帧送上屏，滚动和移动鼠标时闪黑块。"""
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+    if "--disable-gpu-compositing" not in flags:
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join([*flags, "--disable-gpu-compositing"])
+
+
 def create_application():
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
@@ -54,6 +61,7 @@ def create_application():
 
         configure_graphics()
     if sys.platform == "win32":
+        configure_web_rendering()
         set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
         set_app_id.argtypes = [ctypes.c_wchar_p]
         set_app_id(APP_NAME)

@@ -197,6 +197,14 @@ class LibraryPage(QWebEnginePage):
             chrome_script.setWorldId(world)
             chrome_script.setSourceCode('document.documentElement.classList.add("mac-immersive");')
             self.scripts().insert(chrome_script)
+        elif sys.platform == "win32":
+            # Windows 用 CPU 合成网页，毛玻璃会拖慢滚动，改用 app.css 里的纯色样式。
+            # DocumentCreation 时根元素可能还不存在，类名会加不上。
+            chrome_script = QWebEngineScript()
+            chrome_script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            chrome_script.setWorldId(world)
+            chrome_script.setSourceCode('document.documentElement.classList.add("flat-glass");')
+            self.scripts().insert(chrome_script)
 
         # 随片库文档加载 Qt 自带的客户端脚本，网页可等待桥接初始化完成。
         script_file = QFile(":/qtwebchannel/qwebchannel.js")

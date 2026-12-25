@@ -1434,3 +1434,16 @@ body.cinema-backdrop-active.is-scrolled .topbar {
   .suggest { width: min(540px, calc(100vw - 44px)); grid-template-columns: minmax(0, 1fr) 220px; }
   .spotlight-stage { min-height: 264px; }
 }
+
+/* Windows 桌面版：CPU 合成时毛玻璃太慢，去掉模糊并提高底色不透明度，保证文字清楚。 */
+html.flat-glass *, html.flat-glass *::before, html.flat-glass *::after {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+/* :where 不增加优先级，原有的悬停样式照常生效。 */
+:where(html.flat-glass) .topbar,
+:where(html.flat-glass) body.cinema-backdrop-active.is-scrolled .topbar { background: rgba(10, 11, 14, .96); }
+:where(html.flat-glass) .suggest, :where(html.flat-glass) .hover-card, :where(html.flat-glass) .toast { background: rgba(20, 22, 27, .97); }
+:where(html.flat-glass) .cw-play-badge span, :where(html.flat-glass) .still-play-badge { background: rgba(20, 22, 27, .72); }
+:where(html.flat-glass) .cw-kind, :where(html.flat-glass) .cw-detail-link,
+:where(html.flat-glass) .history-rem-pill, :where(html.flat-glass) .history-ep-pill,
+:where(html.flat-glass) .history-remove-btn { background: rgba(12, 13, 17, .78); }
