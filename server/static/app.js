@@ -205,8 +205,83 @@ function attachHover(el, item) {
   });
 }
 hover.card.addEventListener("mouseleave", (e) => { if (!hover.owner?.contains(e.relatedTarget)) hideHover(); });
-addEventListener("scroll", () => { if (!hover.card.hidden) hideHover(); }, { passive: true });
+addEventListener("scroll", () => { if (!hover.card.hidden) hideHover(); }, { passive: true, capture: true });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !hover.card.hidden) hideHover(); });
+
+function placeHover(el) {
+  const rect = el.getBoundingClientRect();
+  const card = hover.card;
+  card.hidden = false;
+  card.style.left = `${Math.min(Math.max(10, rect.left + rect.width / 2 - 160), innerWidth - 330)}px`;
+  card.style.top = `${Math.max(68, Math.min(rect.top - 26, innerHeight - card.offsetHeight - 12))}px`;
+}
+
+function attachOnlineHover(el, item, href, line = "") {
+  if (window.atpMobile || !matchMedia("(hover: hover)").matches) return el;
+  el.addEventListener("mouseenter", () => {
+    clearTimeout(hover.timer);
+    hover.timer = setTimeout(() => showOnlineHover(el, item, href, line), 550);
+  });
+  el.addEventListener("mouseleave", (e) => {
+    clearTimeout(hover.timer);
+    if (!hover.card.contains(e.relatedTarget)) hideHover();
+  });
+  return el;
+}
+
+async function showOnlineHover(el, item, href, line) {
+  if (!el.isConnected) return;
+  hideHover();
+  hover.owner = el;
+  const id = String(item.id);
+  const render = (title, enriched, message = "") => {
+    const info = title || onlinePreviewCache.get(id) || item;
+    const rating = [title?.rating, item.rating, enriched?.rating].find((value) => Number.isFinite(value) && value > 0);
+    const overview = info.overview || enriched?.overview || message || (title ? "暂无简介" : "正在加载简介…");
+    const image = enriched?.backdrop || info.poster || item.poster;
+    const cast = title?.cast && title.cast !== "未知" ? title.cast.split(/[,，、/]/).map((s) => s.trim()).filter(Boolean).slice(0, 4).join("、") : "";
+    const resumeIndex = title ? title.episode_states.findLastIndex((st) => st.seconds > 0 && !st.watched) : -1;
+    const index = Math.max(resumeIndex, 0);
+    const episode = title?.episodes[index];
+    const play = episode && window.desktopBridge ? h("button", {
+      type: "button", class: "primary",
+      onclick: () => {
+        hideHover();
+        desktop.send("play-online", { ref: title.playback_ref, line: title.line_id, index, manual: false });
+      },
+    }, `${resumeIndex >= 0 ? "继续" : "播放"}${title.episodes.length > 1 ? ` ${episode.episode || `第 ${index + 1} 集`}` : ""}`) : null;
+    replaceRenderedChildren(hover.card,
+      image ? h("div", { class: "media" }, h("img", {
+        src: image, alt: "", decoding: "async", style: "object-position:center 30%",
+        onerror: (e) => { e.currentTarget.hidden = true; },
+      })) : null,
+      h("div", { class: "body" },
+        h("p", { class: "preview-title" }, info.name || item.name),
+        h("div", { class: "muted" }, [
+          rating ? `${rating.toFixed(1)} 分` : "", info.status || item.status,
+          ...(info.tags || []).slice(0, 3)].filter(Boolean).join(" · ")),
+        h("p", { class: "preview-copy" }, overview),
+        cast ? h("div", { class: "muted preview-cast" }, `主演 ${cast}`) : null,
+        h("div", { class: "actions" }, play, h("a", { class: "ghost", href }, "详情"))));
+    placeHover(el);
+  };
+  const preview = onlinePreviewCache.get(id) || item;
+  const cached = peekOnlineTitleCache(id, line);
+  render(cached, null);
+  // 复用悬停预取已经发出的请求，不会重复访问片源
+  const enrichRequest = fetchOnlineEnrichData(id, item.name, preview.tags || [], guessEpisodeCountHint(preview, item.name));
+  let title = cached;
+  try {
+    title ||= await fetchOnlineTitleData(id, item.name, line);
+  } catch (error) {
+    if (hover.owner === el) render(null, null, error.message || "详情加载失败");
+    return;
+  }
+  if (hover.owner !== el) return;
+  if (!cached) render(title, null);
+  const enriched = await enrichRequest;
+  if (hover.owner === el && enriched.available) render(title, enriched);
+}
 
 function hideHover() {
   clearTimeout(hover.timer);
@@ -446,6 +521,14 @@ function fetchOnlineEnrichData(id, name, tags = [], episodeHint = 2) {
   });
   onlineEnrichInflight.set(key, promise);
   return promise;
+}
+
+let tmdbStatus = null;
+/** TMDB 密钥是否已配置；查询失败时按已配置处理，不打扰用户。 */
+function tmdbConfigured() {
+  if (window.atpMobile) return Promise.resolve(true);
+  tmdbStatus ||= api("/api/settings/tmdb").then((data) => data.configured).catch(() => { tmdbStatus = null; return true; });
+  return tmdbStatus;
 }
 
 let activeHoverPrefetchId = "";
@@ -919,7 +1002,9 @@ function favoriteShelfCard(item, from = "home") {
     onlineArt(item, "lazy", true, true),
     h("div", { class: "recommendation-name" }, item.name),
     item.status ? h("div", { class: "recommendation-status muted" }, item.status) : null);
-  return isOnline ? bindOnlinePrefetch(card, onlineRef, item.line_id || "") : card;
+  return isOnline
+    ? attachOnlineHover(bindOnlinePrefetch(card, onlineRef, item.line_id || ""), onlineRef, href, item.line_id || "")
+    : card;
 }
 
 function continueWatchingCard(c) {
@@ -1199,7 +1284,7 @@ function onlinePosterCard(item, from, back) {
   const card = h("a", { class: "recommendation-card", href: onlinePath(item, { from, back }), title: item.name },
     onlineArt(item, "lazy", true, true), h("div", { class: "recommendation-name" }, item.name),
     item.status ? h("div", { class: "recommendation-status muted" }, item.status) : null);
-  return bindOnlinePrefetch(card, item);
+  return attachOnlineHover(bindOnlinePrefetch(card, item), item, card.getAttribute("href"));
 }
 
 function recommendationShelf(label, items, from, category) {
@@ -2073,11 +2158,12 @@ function renderOnlineEpisodes(content, title, selectLine, enriched, uiState, opt
       } else {
         mediaBox.classList.remove("cinema-shimmer");
       }
-      mediaBox.append(
+      // 原生 append(null) 会插入文字 “null”
+      mediaBox.append(...[
         isUnwatched ? h("span", { class: "unwatched-corner", "aria-hidden": "true" }) : null,
         h("span", { class: "still-play-badge", "aria-hidden": "true" }, svgIcon(ICON_PLAY)),
         frac > 0 ? h("div", { class: "progress" }, h("i", { style: `width:${Math.round(frac * 100)}%` })) : null,
-      );
+      ].filter(Boolean));
       const card = h("button", {
         type: "button", class: `still-card${index === activeIndex ? " active" : ""}`,
         onmouseenter: () => {
@@ -2168,6 +2254,11 @@ function renderOnlineEpisodes(content, title, selectLine, enriched, uiState, opt
     }
   });
 
+  const tmdbHint = h("p", { class: "muted tmdb-hint", hidden: true },
+    "未配置 TMDB 密钥，无法显示每集的标题、简介和剧照。", h("a", { href: "#/sources" }, "去设置"));
+  if (!enrichPending && !enriched?.available && episodes.length > 1) {
+    tmdbConfigured().then((configured) => { tmdbHint.hidden = configured; });
+  }
   const episodesSection = h("section", { class: `episodes online-episodes${animateReveal ? " cinema-reveal" : ""}` },
     h("header", {},
       h("h2", {}, "选集"),
@@ -2177,7 +2268,7 @@ function renderOnlineEpisodes(content, title, selectLine, enriched, uiState, opt
       filterInput,
       downloadPicker ? h("div", { class: "online-download-picker" }, glassSelect(downloadPicker), downloadButton) : null,
       stripControls),
-    lineStatus, episodesBody, message);
+    lineStatus, tmdbHint, episodesBody, message);
 
   replaceRenderedChildren(content, hero, episodesSection, castSection);
 }
@@ -2568,6 +2659,51 @@ async function renderTitle(id) {
       tabs, grid, filterMsg) : null));
 }
 
+function tmdbSettings() {
+  const input = h("input", {
+    type: "password", class: "episode-filter tmdb-key", autocomplete: "off", spellcheck: "false", maxlength: "64",
+    placeholder: "粘贴 TMDB v3 API 密钥（32 位）", "aria-label": "TMDB API 密钥",
+  });
+  const status = h("div", { class: "form-msg", role: "status" });
+  const save = h("button", { type: "submit", class: "primary" }, "保存");
+  const clear = h("button", { type: "button", class: "ghost", hidden: true }, "移除密钥");
+  const show = (configured, text) => {
+    clear.hidden = !configured;
+    status.className = "form-msg";
+    status.textContent = text || (configured ? "已配置，分集标题、简介和剧照会自动加载。" : "未配置，剧集只显示集数。");
+  };
+  const submit = async (key, text) => {
+    save.disabled = clear.disabled = true;
+    try {
+      const { configured } = await api("/api/settings/tmdb", { method: "PUT", body: { key } });
+      tmdbStatus = Promise.resolve(configured);
+      onlineEnrichCache.clear();
+      input.value = "";
+      show(configured, text);
+    } catch (error) {
+      status.className = "form-msg error";
+      status.textContent = error.message;
+    } finally {
+      save.disabled = clear.disabled = false;
+    }
+  };
+  const form = h("form", { class: "add-source", onsubmit: (e) => {
+    e.preventDefault();
+    const key = input.value.trim();
+    if (/^[0-9a-f]{32}$/i.test(key)) submit(key, "已保存，重新打开影片详情即可看到分集信息。");
+    else {
+      status.className = "form-msg error";
+      status.textContent = "密钥应为 32 位字母和数字，请检查是否复制完整。";
+    }
+  } }, input, save, clear);
+  clear.addEventListener("click", () => submit("", "已移除密钥。"));
+  tmdbConfigured().then((configured) => show(configured));
+  return h("div", { class: "tmdb-settings" },
+    h("h2", {}, "分集详情（TMDB）"),
+    h("p", { class: "muted" }, "填入免费的 TMDB 密钥后，可显示每集的标题、简介和剧照。密钥只保存在本机。"),
+    form, status);
+}
+
 async function renderSources() {
   const list = h("div");
   const msg = h("div", { class: "form-msg", role: "status" });
@@ -2653,7 +2789,7 @@ async function renderSources() {
   view.replaceChildren(h("section", { class: "sources" },
     h("h1", {}, "片源管理"),
     h("p", { class: "muted" }, "片源只在本机建立索引，程序不会修改或删除任何视频文件。"),
-    form, msg, list, h("div", { class: "add-source" }, version, update),
+    form, msg, list, window.atpMobile ? null : tmdbSettings(), h("div", { class: "add-source" }, version, update),
     h("div", { class: "help" },
       h("h2", {}, "目录命名参考（兼容 Jellyfin / Kodi）"),
       h("p", {}, "剧集：", h("code", {}, `谷雨${sep}Season 1${sep}谷雨 S01E03.mkv`), " 或 ", h("code", {}, `谷雨${sep}第3集.mp4`)),

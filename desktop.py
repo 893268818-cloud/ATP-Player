@@ -17,6 +17,7 @@ import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -37,7 +38,7 @@ logging.basicConfig(
 
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QFile, QObject, QSettings, Qt, QTimer, QUrl, Signal, Slot  # noqa: E402
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut  # noqa: E402
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QImage, QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtNetwork import QNetworkCookie  # noqa: E402
 from PySide6.QtWebChannel import QWebChannel  # noqa: E402
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript  # noqa: E402
@@ -292,6 +293,8 @@ class DesktopWindow(PlayerWindow):
         self.marquee_detect_timer = QTimer(self)
         self.marquee_detect_timer.setSingleShot(True)
         self.marquee_detect_timer.timeout.connect(self._run_marquee_sample)
+        self.marquee_capture_dir: tempfile.TemporaryDirectory | None = None
+        self.player.frame_captured.connect(self._marquee_frame_captured)
         saved_volume = self.settings.value(
             "player/volume" if self.settings.contains("player/volume") else "audio/volume", 50, type=int,
         )
@@ -1234,7 +1237,7 @@ class DesktopWindow(PlayerWindow):
             return
         super()._property_changed(name, value)
         if was_locating and self.seek_target is None:
-            if (sys.platform == "darwin" and self.playable
+            if (self.playable
                     and self.marquee_mode in {"auto", "auto_crop"}
                     and not (self.marquee_detection and self.marquee_detection.detected)
                     and self.marquee_seek_checks < 3):
@@ -1608,7 +1611,7 @@ class DesktopWindow(PlayerWindow):
             prefix = "✓ " if selected else "    "
             act = self.skip_ads_menu.addAction(f"{prefix}{label}{suffix}")
             act.triggered.connect(lambda checked=False, value=mode_id: self._set_marquee_mode(value))
-        if sys.platform == "darwin" and self.playable and self.marquee_mode in {"auto", "auto_crop"}:
+        if self.playable and self.marquee_mode in {"auto", "auto_crop"}:
             self.skip_ads_menu.addSeparator()
             self.skip_ads_menu.addAction("立即重新检测当前画面", self._recheck_marquee_now)
 
@@ -1669,7 +1672,7 @@ class DesktopWindow(PlayerWindow):
             self.status.setText(self._playback_status())
 
     def _schedule_marquee_detection(self, *, reset: bool = False):
-        if sys.platform != "darwin" or not self.playable:
+        if not self.playable:
             return
         if self.marquee_mode not in {"auto", "auto_crop"}:
             return
@@ -1685,7 +1688,7 @@ class DesktopWindow(PlayerWindow):
             self.marquee_detect_timer.start(delta)
 
     def _recheck_marquee_now(self):
-        if sys.platform != "darwin" or not self.playable:
+        if not self.playable:
             return
         self.marquee_detect_timer.stop()
         self.marquee_detection = None
@@ -1697,18 +1700,34 @@ class DesktopWindow(PlayerWindow):
         self.marquee_detect_timer.start(160)
 
     def _run_marquee_sample(self):
-        if (sys.platform != "darwin" or self.stack.currentIndex() != 1 or not self.playable
+        if (self.stack.currentIndex() != 1 or not self.playable
                 or self.marquee_mode not in {"auto", "auto_crop"}
-                or not hasattr(self.surface, "grabFramebuffer")
                 or self.screen.currentWidget() is not self.surface):
             return
         if self.buffering or self.seeking or self.osd_dims is None:
             if self.marquee_sample_step < len(MARQUEE_SAMPLE_DELAYS_MS):
                 self.marquee_detect_timer.start(1000)
             return
-        frame = self.surface.grabFramebuffer()
-        detection = marquee_shield.detect_top_marquee_qimage(frame, self.osd_dims)
-        del frame
+        if hasattr(self.surface, "grabFramebuffer"):
+            self._handle_marquee_frame(self.surface.grabFramebuffer(), self.osd_dims)
+            return
+        # Windows 的画面由独立的 mpv 进程绘制，只能让它把当前帧写到临时文件
+        if self.marquee_capture_dir is None:
+            self.marquee_capture_dir = tempfile.TemporaryDirectory(prefix="atp-", ignore_cleanup_errors=True)
+        self.player.capture_frame(Path(self.marquee_capture_dir.name) / "frame.jpg")
+
+    def _marquee_frame_captured(self, success: bool):
+        if self.marquee_capture_dir is None:
+            return
+        path = Path(self.marquee_capture_dir.name) / "frame.jpg"
+        frame = QImage(str(path)) if success else QImage()
+        path.unlink(missing_ok=True)
+        if (self.stack.currentIndex() == 1 and self.playable and self.marquee_mode in {"auto", "auto_crop"}
+                and not (self.marquee_detection and self.marquee_detection.detected)):
+            self._handle_marquee_frame(frame, None)  # 截图只含视频画面，没有窗口黑边
+
+    def _handle_marquee_frame(self, frame: QImage, dims: dict | None):
+        detection = marquee_shield.detect_top_marquee_qimage(frame, dims)
         if detection.detected:
             self.marquee_detection = detection
             self.marquee_detect_timer.stop()
@@ -2039,6 +2058,9 @@ class DesktopWindow(PlayerWindow):
         if self.downloads is not None:
             self.downloads.shutdown()
         super().closeEvent(event)
+        if self.marquee_capture_dir is not None:
+            self.marquee_capture_dir.cleanup()
+            self.marquee_capture_dir = None
         # 网页必须先于其 profile 销毁，否则 Qt WebEngine 会在退出时报错
         if self.view is not None:
             self.view.setPage(QWebEnginePage(self.view))

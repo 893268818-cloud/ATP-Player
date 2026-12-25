@@ -136,6 +136,10 @@ MIGRATIONS = [
         shelves  TEXT NOT NULL
     );
     """,
+    # v6 — 本地片目编号会被 SQLite 复用，收藏改为记住稳定的片目键
+    """
+    ALTER TABLE favorite ADD COLUMN slug TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

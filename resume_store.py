@@ -96,6 +96,22 @@ class ResumeStore:
                 SELECT line_id, episode_key, finished FROM online_history WHERE title_id=?
             """, (title_id,)).fetchone()
 
+    def mark_online(self, title_id: str, episode_keys: Iterable[str], *, finished: bool):
+        """手动标记已看/未看时，同步首页「继续观看」所用的记录。"""
+        with closing(self._connect()) as db, db:
+            db.executemany(
+                "UPDATE online_history SET finished=?, seconds=0, updated_at=? WHERE title_id=? AND episode_key=?",
+                [(int(finished), time.time(), title_id, key) for key in episode_keys],
+            )
+
+    def delete_online(self, title_id: str | None = None):
+        """删除一部（不传则全部）在线影片的观看记录，并清零对应的续播点。"""
+        where, args = ("", ()) if title_id is None else (" WHERE title_id=?", (title_id,))
+        with closing(self._connect()) as db, db:
+            keys = [row[0] for row in db.execute(f"SELECT episode_key FROM online_history{where}", args)]
+            self._save_positions(db, ((key, 0) for key in keys))
+            db.execute(f"DELETE FROM online_history{where}", args)
+
     def _save_positions(self, db, positions: Iterable[tuple[str, float]]):
         db.executemany(
             "INSERT INTO progress (media_key, seconds) VALUES (?, ?) "

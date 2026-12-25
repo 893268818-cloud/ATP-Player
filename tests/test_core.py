@@ -389,6 +389,32 @@ class ProviderTests(unittest.TestCase):
         self.assertIn('URI="https://cdn.example/vod/main.key"', res.playlist)
         self.assertIn("https://cdn.example/vod/p2_0.ts", res.playlist)
 
+    def test_hls_adfilter_keeps_implicit_iv_after_removing_segments(self):
+        def playlist(key):
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-MEDIA-SEQUENCE:7", key]
+            for block, (count, duration) in enumerate(((40, 4.0), (5, 3.2), (40, 4.0))):
+                if block:
+                    lines.append("#EXT-X-DISCONTINUITY")
+                for index in range(count):
+                    lines += [f"#EXTINF:{duration},", f"b{block}_{index}.ts"]
+            return "\n".join([*lines, "#EXT-X-ENDLIST"])
+
+        def key_before(result, segment):
+            lines = result.playlist.splitlines()
+            end = next(i for i, line in enumerate(lines) if line.endswith(segment))
+            return next(line for line in reversed(lines[:end]) if line.startswith("#EXT-X-KEY"))
+
+        res = hls_adfilter.filter_m3u8(playlist('#EXT-X-KEY:METHOD=AES-128,URI="k.key"'), "https://cdn.example/v/i.m3u8")
+        self.assertEqual(res.removed_segments, 5)
+        self.assertNotIn("IV=", key_before(res, "b0_39.ts"))
+        # 原始序号 = 7 + 40 + 5
+        self.assertTrue(key_before(res, "b2_0.ts").endswith(f",IV=0x{52:032x}"))
+        self.assertTrue(key_before(res, "b2_39.ts").endswith(f",IV=0x{91:032x}"))
+
+        explicit = '#EXT-X-KEY:METHOD=AES-128,URI="k.key",IV=0x00000000000000000000000000000001'
+        res = hls_adfilter.filter_m3u8(playlist(explicit), "https://cdn.example/v/i.m3u8")
+        self.assertEqual(res.playlist.count("#EXT-X-KEY"), 1)
+
     def test_hls_adfilter_master_playlist_selection_and_audio_rendition_guard(self):
         master = (
             "#EXTM3U\n"

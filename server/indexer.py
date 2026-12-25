@@ -24,6 +24,31 @@ def slug_of(name: str) -> str:
     return re.sub(r"[\s·._\-:：]+", "", normalized(name))
 
 
+def sync_favorites(db):
+    """让本地收藏始终指向同一部影片。
+
+    title.id 在影片移除后会被新影片复用，因此以 slug 为准重新对应编号；
+    影片暂时不在片库时保留收藏，等它重新出现再恢复。
+    """
+    rows = db.execute(
+        """SELECT f.fav_key, f.slug, f.name, t.slug AS title_slug, t.name AS title_name
+             FROM favorite f LEFT JOIN title t ON t.id = f.title_id WHERE f.kind='local'"""
+    ).fetchall()
+    slugs = {}
+    for row in rows:
+        same_title = row["title_slug"] and row["title_name"] == row["name"]
+        slugs[row["fav_key"]] = row["slug"] or (row["title_slug"] if same_title else slug_of(row["name"]))
+    # 先全部换成临时键，避免编号互换时主键冲突
+    for key, slug in slugs.items():
+        db.execute("UPDATE OR REPLACE favorite SET fav_key=?, slug=?, title_id=NULL WHERE fav_key=?",
+                   (f"local-missing:{slug}", slug, key))
+    db.execute(
+        """UPDATE favorite SET title_id=(SELECT id FROM title WHERE title.slug=favorite.slug)
+            WHERE kind='local'"""
+    )
+    db.execute("UPDATE favorite SET fav_key='local:' || title_id WHERE kind='local' AND title_id IS NOT NULL")
+
+
 def sort_key(label: str) -> str:
     parts = natural_order(label)
     return "|".join(f"{p:010d}" if kind == 0 else str(p) for kind, p in parts)
@@ -83,10 +108,12 @@ class Indexer:
     def _merge(self, db, source_id: int, entries: list[Entry], now: float):
         seen = set()
         for entry in entries:
-            name, year = split_year(entry.title.strip())
+            name, year = split_year(entry.title.strip(), entry.meta.year)
             if not name:
                 continue
-            title_id = self._upsert_title(db, name, year, entry, now)
+            # 剧集的元数据年份可能是单季年份，不能用来区分两部剧
+            identity_year = year or (None if entry.episode else entry.meta.year)
+            title_id = self._upsert_title(db, name, year, identity_year, entry, now)
             season, number = episode_numbers(entry.episode)
             db.execute(
                 """
@@ -106,6 +133,7 @@ class Indexer:
             if tuple(r)[1:] not in seen]
         db.executemany("DELETE FROM episode WHERE id=?", [(i,) for i in stale])
         db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
+        sync_favorites(db)
         db.execute(
             """UPDATE title SET kind = CASE WHEN (SELECT COUNT(*) FROM episode e WHERE e.title_id=title.id
                    AND e.label != '') > 0 THEN 'series' ELSE 'movie' END"""
@@ -116,11 +144,24 @@ class Indexer:
         )
 
     @staticmethod
-    def _upsert_title(db, name: str, year: int | None, entry: Entry, now: float) -> int:
-        slug = slug_of(name)
+    def _find_title(db, base: str, year: int | None):
+        """同名影片按年份区分；任意一方年份未知时视为同一部。"""
+        rows = db.execute(
+            "SELECT * FROM title WHERE slug=? OR substr(slug, 1, ?)=? ORDER BY id",
+            (base, len(base) + 1, f"{base}|"),
+        ).fetchall()
+        unknown = next((row for row in rows if row["year"] is None), None)
+        if year is None:
+            return unknown or (rows[0] if rows else None)
+        return next((row for row in rows if row["year"] == year), unknown)
+
+    @staticmethod
+    def _upsert_title(db, name: str, year: int | None, identity_year: int | None, entry: Entry, now: float) -> int:
+        base = slug_of(name)
         meta = entry.meta
-        row = db.execute("SELECT * FROM title WHERE slug=?", (slug,)).fetchone()
+        row = Indexer._find_title(db, base, identity_year)
         if row is None:
+            slug = f"{base}|{identity_year}" if identity_year else base
             full, initials = pinyin_keys(name)
             cursor = db.execute(
                 """INSERT INTO title (slug, name, original_name, year, overview, genres, rating,

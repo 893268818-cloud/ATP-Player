@@ -39,10 +39,10 @@ import marquee_shield
 from media_catalog import MediaItem, normalized
 from resume_store import ResumeStore
 import stream_prober
-from tmdb_enricher import enrich_online_title, extract_episode_number
+from tmdb_enricher import enrich_online_title, extract_episode_number, resolve_tmdb_key, save_tmdb_key
 
 from .db import Database
-from .indexer import Indexer, pinyin_keys
+from .indexer import Indexer, pinyin_keys, sync_favorites
 from .relay import Relay
 from .search import SearchEngine, SearchKind
 
@@ -66,6 +66,8 @@ class Services:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
         self.db = Database(data_dir / "library.sqlite3")
+        with self.db.write_lock, self.db.connect() as db:
+            sync_favorites(db)
         self.indexer = Indexer(self.db)
         self.search = SearchEngine(self.db)
         self.desktop_progress = ResumeStore(data_dir / "progress.sqlite3")
@@ -114,6 +116,7 @@ async def lifespan(app: FastAPI):
         removed = db.execute("DELETE FROM source WHERE kind='playlist' AND path=?", (str(LEGACY_DEMO),))
         if removed.rowcount:
             db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
+            sync_favorites(db)
     services.indexer.schedule_all()
     yield
     services.indexer.pool.shutdown(wait=False, cancel_futures=True)
@@ -309,6 +312,26 @@ def online_title_enrich(
         episode_count=episodes,
         data_dir=svc(request).data_dir,
     )
+
+
+class TmdbKeyIn(BaseModel):
+    key: str = Field("", max_length=64, pattern=r"^\s*(?:[0-9a-fA-F]{32})?\s*$")
+
+
+@app.get("/api/settings/tmdb")
+def tmdb_settings(request: Request):
+    """只返回是否已配置，不回传密钥。"""
+    return {"configured": bool(resolve_tmdb_key(svc(request).data_dir))}
+
+
+@app.put("/api/settings/tmdb")
+def save_tmdb_settings(request: Request, body: TmdbKeyIn):
+    data_dir = svc(request).data_dir
+    try:
+        save_tmdb_key(data_dir, body.key.strip())
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "无法保存设置，请检查数据目录里的 settings.json。") from exc
+    return {"configured": bool(resolve_tmdb_key(data_dir))}
 
 
 def _match_cached_online(query: str, limit: int = 4) -> list[dict]:
@@ -508,7 +531,8 @@ def title_detail(request: Request, title_id: int):
     with services.db.connect() as db:
         row = _title_row(db, title_id)
         episodes = [dict(e) for e in db.execute(
-            """SELECT e.id, e.label, e.season, e.number, e.address, e.progress_key, s.name AS source
+            """SELECT e.id, e.label, e.season, e.number, e.address, e.progress_key, e.source_id, e.sort_key,
+                      s.name AS source
                  FROM episode e JOIN source s ON s.id = e.source_id
                 WHERE e.title_id=? ORDER BY e.sort_key, s.name""", (title_id,))]
         progress = _progress_map(db, [e["progress_key"] for e in episodes], services)
@@ -518,7 +542,8 @@ def title_detail(request: Request, title_id: int):
         ).fetchone() is not None
     resume = None
     latest = 0
-    for index, ep in enumerate(episodes):
+    by_id = {ep["id"]: ep for ep in episodes}
+    for ep in episodes:
         p = progress.get(ep.pop("progress_key"))
         ep["kind"] = "local" if not ep["address"].startswith("http") else "remote"
         ep.pop("address")
@@ -527,8 +552,12 @@ def title_detail(request: Request, title_id: int):
         ep["finished"] = bool(p and p["duration"] and p["seconds"] >= p["duration"] * FINISHED_RATIO)
         if p and p["updated_at"] >= latest:
             latest = p["updated_at"]
-            target = episodes[index + 1] if ep["finished"] and index + 1 < len(episodes) else ep
+            order = _play_order(episodes, ep)
+            following = order.index(ep["id"]) + 1
+            target = by_id[order[following]] if ep["finished"] and following < len(order) else ep
             resume = {"episode_id": target["id"], "label": target["label"]}
+    for ep in episodes:
+        del ep["source_id"], ep["sort_key"]
     seasons = sorted({e["season"] for e in episodes if e["season"]})
     return {
         **{k: row[k] for k in ("id", "name", "original_name", "kind", "year", "overview", "rating")},
@@ -580,6 +609,26 @@ def backdrop(request: Request, title_id: int):
 
 # ---------- 播放 ----------
 
+def _play_order(episodes: list, current) -> list[int]:
+    """当前集所在的播放顺序。同一集存在多个来源或版本时只算一次，优先沿用当前来源。"""
+    order, chosen = [], {}
+    for ep in episodes:
+        same_source = ep["source_id"] == current["source_id"]
+        if not ep["label"]:  # 没有集数的是电影分段，其他来源的只是重复版本
+            if same_source:
+                order.append(ep)
+            continue
+        rank = 2 if ep["id"] == current["id"] else int(same_source)
+        if ep["sort_key"] not in chosen:
+            chosen[ep["sort_key"]] = (rank, len(order))
+            order.append(ep)
+        elif rank > chosen[ep["sort_key"]][0]:
+            position = chosen[ep["sort_key"]][1]
+            chosen[ep["sort_key"]] = (rank, position)
+            order[position] = ep
+    return [ep["id"] for ep in order]
+
+
 def _episode(db, episode_id: int):
     row = db.execute(
         """SELECT e.*, t.name, s.path AS source_path, s.kind AS source_kind
@@ -597,8 +646,9 @@ def episode_info(request: Request, episode_id: int):
     with services.db.connect() as db:
         row = _episode(db, episode_id)
         p = _progress_map(db, [row["progress_key"]], services).get(row["progress_key"])
-        siblings = [r[0] for r in db.execute(
-            "SELECT id FROM episode WHERE title_id=? ORDER BY sort_key", (row["title_id"],))]
+        siblings = _play_order(db.execute(
+            "SELECT id, source_id, label, sort_key FROM episode WHERE title_id=? ORDER BY sort_key, address",
+            (row["title_id"],)).fetchall(), row)
     i = siblings.index(episode_id)
     remote = row["address"].startswith(("http://", "https://"))
     return {
@@ -748,6 +798,7 @@ def set_online_episode_watched(request: Request, body: OnlineWatchedIn):
             (body.progress_key, body.work_id, body.episode_label, duration, 1 if body.watched else 0, now),
         )
         services.desktop_progress.reset(keys)
+        services.desktop_progress.mark_online(body.work_id, keys, finished=body.watched)
         row = db.execute(
             "SELECT progress_key, duration FROM online_history WHERE work_id=?",
             (body.work_id,),
@@ -841,6 +892,7 @@ def delete_online_history(request: Request, work_id: str):
         db.execute("DELETE FROM online_episode_state WHERE work_id=?", (work_id,))
         if keys:
             services.desktop_progress.reset(keys)
+        services.desktop_progress.delete_online(work_id)
     return Response(status_code=204)
 
 
@@ -863,6 +915,7 @@ def clear_all_history(request: Request):
         db.execute("DELETE FROM online_episode_state")
         if keys:
             services.desktop_progress.reset(keys)
+        services.desktop_progress.delete_online()
     return Response(status_code=204)
 
 
@@ -944,12 +997,11 @@ def save_favorite(request: Request, body: FavoriteIn):
     now = time.time()
     services = svc(request)
     with services.db.write_lock, services.db.connect() as db:
-        if body.kind == "local":
-            _title_row(db, title_id)
+        slug = _title_row(db, title_id)["slug"] if body.kind == "local" else ""
         db.execute(
             """INSERT INTO favorite
-               (fav_key, kind, work_id, title_id, name, poster, status, rating, line_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               (fav_key, kind, work_id, title_id, name, poster, status, rating, line_id, created_at, slug)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(fav_key) DO UPDATE SET
                  name=excluded.name,
                  poster=CASE WHEN excluded.poster != '' THEN excluded.poster ELSE favorite.poster END,
@@ -957,7 +1009,7 @@ def save_favorite(request: Request, body: FavoriteIn):
                  rating=COALESCE(excluded.rating, favorite.rating),
                  line_id=CASE WHEN excluded.line_id != '' THEN excluded.line_id ELSE favorite.line_id END,
                  created_at=excluded.created_at""",
-            (fav_key, body.kind, work_id, title_id, body.name.strip(), body.poster, body.status, rating, body.line_id, now),
+            (fav_key, body.kind, work_id, title_id, body.name.strip(), body.poster, body.status, rating, body.line_id, now, slug),
         )
     return {"favorited": True, "fav_key": fav_key}
 
@@ -1061,6 +1113,7 @@ def remove_source(request: Request, source_id: int):
     with services.db.write_lock, services.db.connect() as db:
         db.execute("DELETE FROM source WHERE id=?", (source_id,))
         db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
+        sync_favorites(db)
     return Response(status_code=204)
 
 

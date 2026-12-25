@@ -19,6 +19,7 @@ class MpvPlayer(QObject):
     ended = Signal()
     failed = Signal(str, bool)
     seek_failed = Signal(str)
+    frame_captured = Signal(bool)
 
     observed_properties = (
         "time-pos", "duration", "seekable", "seeking", "pause", "paused-for-cache",
@@ -144,6 +145,10 @@ class MpvPlayer(QObject):
     def set_osd_overlay(self, payload: dict):
         self._send(payload)
 
+    def capture_frame(self, path: Path):
+        """异步保存不含字幕与遮罩的当前画面，完成后发出 frame_captured。"""
+        self._send(["screenshot-to-file", os.fspath(path), "video"], "capture", asynchronous=True)
+
     def seek(self, position: float):
         self._send(["seek", position, "absolute+exact"], "seek")
 
@@ -225,13 +230,16 @@ class MpvPlayer(QObject):
         self._send(["loadfile", url, "replace", -1, options], "load")
         self.load_timer.start(20_000)
 
-    def _send(self, command: list | dict, action: str | None = None):
+    def _send(self, command: list | dict, action: str | None = None, *, asynchronous: bool = False):
         if self.socket.state() != QLocalSocket.LocalSocketState.ConnectedState:
             return
         self.request_id += 1
         if action:
             self.requests[self.request_id] = (action, self.load_number)
-        message = json.dumps({"command": command, "request_id": self.request_id})
+        payload = {"command": command, "request_id": self.request_id}
+        if asynchronous:
+            payload["async"] = True
+        message = json.dumps(payload)
         self.socket.write((message + "\n").encode("utf-8"))
 
     def _read_messages(self):
@@ -303,6 +311,8 @@ class MpvPlayer(QObject):
                 self._fail("播放器未能打开这个地址，请重试。", can_switch=True)
         elif action == "seek" and not success:
             self.seek_failed.emit("此次定位未成功，播放器仍可继续播放。")
+        elif action == "capture":
+            self.frame_captured.emit(success)
         elif action.startswith("property:") and success and self.selected_entry is not None:
             if self.started_entry == self.selected_entry:
                 self.property_changed.emit(action.removeprefix("property:"), message.get("data"))

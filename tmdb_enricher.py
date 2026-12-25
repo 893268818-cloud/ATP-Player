@@ -237,6 +237,24 @@ def _best_clear_logo(images: dict | None) -> str | None:
     return best.get("file_path")
 
 
+def save_tmdb_key(data_dir: Path, key: str):
+    """写入（空值则移除）TMDB 密钥，保留 settings.json 里的其他设置。"""
+    path = data_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(settings, dict):
+        raise ValueError("settings.json must contain an object")
+    if key:
+        settings["tmdb_api_key"] = key
+    else:
+        settings.pop("tmdb_api_key", None)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    with _cache_lock:  # 旧密钥下的“查不到”不再有效
+        for cache_key in [k for k, (_, payload) in _cache.items() if not payload.get("available")]:
+            del _cache[cache_key]
+
+
 def _is_cert_error(exc: BaseException) -> bool:
     seen = set()
     cur = exc
