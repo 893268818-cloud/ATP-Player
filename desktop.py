@@ -351,7 +351,9 @@ class DesktopWindow(PlayerWindow):
             widget.hide()
         self.player_bar = self._build_player_bar()
         self.player_top_row = QWidget()
-        self.player_top_row.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if self._floating_hud:
+            # 只给 macOS 悬浮顶栏用：Windows 上它会变成分层子窗口，Qt 会多加一次边距，画出错位的第二层顶栏
+            self.player_top_row.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         top_row_layout = QHBoxLayout(self.player_top_row)
         top_row_layout.setContentsMargins(0, 0, 0, 0)
         top_row_layout.setSpacing(0)
