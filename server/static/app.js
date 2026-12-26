@@ -2709,7 +2709,7 @@ async function renderSources() {
   const msg = h("div", { class: "form-msg", role: "status" });
   const version = h("span", { class: "muted" }, "ATP");
   const update = h("a", { class: "ghost",
-    href: "https://github.com/893268818-cloud/ATP-Open/releases/latest", rel: "noopener noreferrer" }, "查看更新");
+    href: "https://github.com/893268818-cloud/ATP-Player/releases/latest", rel: "noopener noreferrer" }, "查看更新");
   api("/api/health").then((status) => {
     if (status.version) version.textContent = `ATP ${status.version}`;
   }).catch(() => {});

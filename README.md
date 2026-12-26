@@ -1,6 +1,6 @@
 # ATP — 开源跨平台影院级影音播放器（macOS / Apple TV / Android TV / Windows）
 
-简体中文 | [English](README.en.md) · [项目官网](https://893268818-cloud.github.io/ATP-Open/) · [下载最新版本 (v1.5.0)](https://github.com/893268818-cloud/ATP-Open/releases/latest) · [MIT 许可证](LICENSE)
+简体中文 | [English](README.en.md) · [项目官网](https://893268818-cloud.github.io/ATP-Player/) · [下载最新版本 (v1.5.0)](https://github.com/893268818-cloud/ATP-Player/releases/latest) · [MIT 许可证](LICENSE)
 
 **ATP** 是一款免费开源的跨平台影音播放器与个人影院片库客户端，覆盖 **macOS（Apple Silicon 原生 Swift + 内置 `libmpv` 硬解）**、**Apple TV（tvOS 原生 SwiftUI + MPVKit + SMB/NAS）**、**Android TV / Google TV** 与 **Windows**。支持在线片源搜索与聚合播放、局域网 NAS / SMB 本地片库刮削、TMDB 全景影院海报墙、多路清晰度与网速优选、HLS 去插播广告、顶部黑边跑马灯屏蔽、片单收藏与离线下载。
 
@@ -50,12 +50,12 @@
 
 ## macOS 安装与使用
 
-在 [GitHub Releases 最新版本](https://github.com/893268818-cloud/ATP-Open/releases/latest) 下载安装镜像（需要 macOS 14 Sonoma 或更新版本）。
+在 [GitHub Releases 最新版本](https://github.com/893268818-cloud/ATP-Player/releases/latest) 下载安装镜像（需要 macOS 14 Sonoma 或更新版本）。
 
 | Mac 处理器 | 安装镜像 | 说明 |
 | --- | --- | --- |
 | Apple 芯片（M1 / M2 / M3 / M4，推荐） | `ATP-1.5.0-macOS-arm64.dmg`（约 35.6 MB） | 原生 Swift + 系统 `WKWebView` + **内置全套 `libmpv` 解码库**，免装 Homebrew 开箱即播 |
-| Intel 处理器 | 查看 [v1.3.0](https://github.com/893268818-cloud/ATP-Open/releases/tag/v1.3.0) 或按下方步骤从源码构建 | 历史 `x86_64` 镜像 |
+| Intel 处理器 | 查看 [v1.3.0](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0) 或按下方步骤从源码构建 | 历史 `x86_64` 镜像 |
 
 打开 DMG 镜像后将 `ATP.app` 拖入「应用程序」即可直接观看；如需使用离线下载功能，可按需安装下载工具：
 
@@ -121,10 +121,10 @@ adb install -r androidTV/app/build/outputs/apk/debug/app-debug.apk
 
 ## Windows、Android 与 iPadOS
 
-- **Windows 安装器（1.3.0）**：联网下载依赖并在本机生成 `ATP.exe`。[下载 Windows 安装器](https://github.com/893268818-cloud/ATP-Open/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Setup.exe)
-- **Android 手机 / 平板（1.3.0）**：[下载 Android APK](https://github.com/893268818-cloud/ATP-Open/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Android.apk)
-- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Open/blob/windows-mobile-1.3.0/mobile/README.md#ipados)
-- 完整发布说明与源码见 [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Open/releases/tag/v1.3.0-windows-mobile)。
+- **Windows 安装器（1.3.0）**：联网下载依赖并在本机生成 `ATP.exe`。[下载 Windows 安装器](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Setup.exe)
+- **Android 手机 / 平板（1.3.0）**：[下载 Android APK](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Android.apk)
+- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Player/blob/windows-mobile-1.3.0/mobile/README.md#ipados)
+- 完整发布说明与源码见 [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0-windows-mobile)。
 
 ### Windows 从源码重建
 

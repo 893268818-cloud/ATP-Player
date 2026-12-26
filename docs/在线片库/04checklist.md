@@ -6,4 +6,4 @@
 - [x] 综艺·纪录验证「真人秀」筛选。短剧返回类型选项，国家/地区和年份由界面标为片源未提供。
 - [x] 隔离副本通过自动测试。完整桌面冒烟测试因隔离环境无法绑定本地端口而未完成。
 
-Mac 安装包和发布状态见 [GitHub Releases](https://github.com/893268818-cloud/ATP-Open/releases)。
+Mac 安装包和发布状态见 [GitHub Releases](https://github.com/893268818-cloud/ATP-Player/releases)。

@@ -33,7 +33,7 @@ REQUEST_TIMEOUT = 6
 CACHE_TTL = 7 * 24 * 3600
 MISS_CACHE_TTL = 300
 CACHE_LIMIT = 200
-USER_AGENT = "ATP-Desktop/1.3 (https://github.com/893268818-cloud/ATP-Open)"
+USER_AGENT = "ATP-Desktop/1.3 (https://github.com/893268818-cloud/ATP-Player)"
 
 _CN_SEASONS = (
     ("第十二季", 12), ("第十一季", 11), ("第十季", 10), ("第九季", 9),

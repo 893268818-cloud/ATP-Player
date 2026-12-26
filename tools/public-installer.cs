@@ -14,7 +14,11 @@ internal static class Installer
         try
         {
             var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-            var installation = Path.Combine(local, "ATP-Open", "1.0.0");
+            var installation = Path.Combine(local, "ATP-Player", "1.0.0");
+            // Keep upgrading copies installed before the project was renamed in place.
+            var legacy = Path.Combine(local, "ATP-Open", "1.0.0");
+            if (File.Exists(Path.Combine(legacy, "ATP.exe")))
+                installation = legacy;
             var executable = Path.Combine(installation, "ATP.exe");
             Directory.CreateDirectory(installation);
             using (File.Open(Path.Combine(installation, "setup.lock"), FileMode.OpenOrCreate,

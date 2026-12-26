@@ -28,7 +28,7 @@ actor MetadataScraper {
     private var session: URLSession
     private var interactiveSession: URLSession
     private var preferredTMDBBase: String = ScraperNetworkConfig.defaultTMDBAPIBases[0]
-    private let userAgent = "ATP-TV/1.5 (https://github.com/893268818-cloud/ATP-Open)"
+    private let userAgent = "ATP-TV/1.5 (https://github.com/893268818-cloud/ATP-Player)"
 
     // 内存缓存，避免同部作品重复请求
     private var movieCache: [Int: TMDBMovieDetails] = [:]
