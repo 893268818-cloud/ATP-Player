@@ -51,7 +51,7 @@
 
     <StandardDirectory Id="DesktopFolder">
       <Component Id="DesktopShortcut" Condition="ATP_DESKTOP_SHORTCUT = &quot;1&quot;">
-        <Shortcut Id="OpenAtpFromDesktop" Name="ATP 播放器" Target="[#AtpExe]" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="OpenAtpFromDesktop" Name="ATP Player" Target="[#AtpExe]" WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\ATP\Msi"
                        Name="DesktopShortcut" Value="1" Type="integer" KeyPath="yes" />
       </Component>

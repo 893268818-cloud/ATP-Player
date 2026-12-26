@@ -39,7 +39,7 @@ version = VSVersionInfo(
     ffi=FixedFileInfo(filevers=version_parts, prodvers=version_parts),
     kids=[
         StringFileInfo([StringTable("040904B0", [
-            StringStruct("FileDescription", "ATP"),
+            StringStruct("FileDescription", "ATP Player"),
             StringStruct("FileVersion", windows_version),
             StringStruct("InternalName", "ATP"),
             StringStruct("OriginalFilename", "ATP.exe"),
