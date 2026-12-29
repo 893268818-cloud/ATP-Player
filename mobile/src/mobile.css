@@ -20,6 +20,10 @@
 .topbar .search { flex: 1 1 26%; min-width: 10rem; }
 .topbar .search input, .atp-sources input { font-size: 16px; }
 .topbar .hint { display: none; }
+/* 收藏、已看和观看记录页依赖桌面端片库，移动版没有，不留点了报错的入口 */
+.topbar [data-nav="favorites"], .topbar [data-nav="history"], .history-link,
+.cinema-tip-wrap:has(> .fav-toggle-btn), .cinema-tip-wrap:has(> .watch-toggle-btn),
+.fav-toggle-btn, .watch-toggle-btn { display: none; }
 .atp-sample { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .atp-playing { overflow: hidden; }
 .atp-player[hidden] { display: none; }

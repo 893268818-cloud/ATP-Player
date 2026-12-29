@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import logging
 import re
 import ssl
+import time
 from collections import Counter
 from http.client import HTTPException
 from statistics import median
@@ -22,7 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from stream_prober import parse_master_variants, sanitize_url
+from stream_prober import TOTAL_TIMEOUT, _remaining, parse_master_variants, read_limited, sanitize_url
 
 log = logging.getLogger("hls.adfilter")
 
@@ -387,15 +388,15 @@ def filter_m3u8(text: str, base_url: str) -> AdFilterResult:
     )
 
 
-def _fetch_text(url: str, timeout: float = FETCH_TIMEOUT) -> tuple[str, str]:
+def _fetch_text(url: str, timeout: float = FETCH_TIMEOUT, deadline: float | None = None) -> tuple[str, str]:
     safe = sanitize_url(url)
     openers = [build_opener(), build_opener(ProxyHandler({}))]
     last_error: Exception | None = None
     for opener in openers:
         try:
             req = Request(safe, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
-            with opener.open(req, timeout=timeout) as resp:
-                raw = resp.read(PLAYLIST_LIMIT + 1)
+            with opener.open(req, timeout=_remaining(timeout, deadline)) as resp:
+                raw = read_limited(resp, PLAYLIST_LIMIT + 1, deadline)
                 if len(raw) > PLAYLIST_LIMIT:
                     raise ValueError("playlist too large")
                 final_url = sanitize_url(resp.geturl() or safe)
@@ -425,19 +426,23 @@ def filter_prefetched_m3u8(media_text: str, media_url: str) -> AdFilterResult | 
         return None
 
 
-def prepare_clean_playlist(url: str, *, timeout: float = FETCH_TIMEOUT) -> AdFilterResult | None:
+def prepare_clean_playlist(
+    url: str, *, timeout: float = FETCH_TIMEOUT, deadline: float | None = None,
+) -> AdFilterResult | None:
     """拉取在线 .m3u8 播放清单并执行广告识别与过滤；非 HLS 或拉取失败时返回 None。"""
     safe = sanitize_url(url)
     parsed = urlsplit(safe)
     if parsed.scheme not in {"http", "https"} or ".m3u8" not in parsed.path.lower():
         return None
+    if deadline is None:
+        deadline = time.monotonic() + TOTAL_TIMEOUT
     try:
-        text, final_url = _fetch_text(safe, timeout=timeout)
+        text, final_url = _fetch_text(safe, timeout=timeout, deadline=deadline)
         if not text.lstrip("\ufeff").startswith("#EXTM3U"):
             return None
         variant = parse_master_variant(text, final_url)
         if variant:
-            text, final_url = _fetch_text(variant, timeout=timeout)
+            text, final_url = _fetch_text(variant, timeout=timeout, deadline=deadline)
             if not text.lstrip("\ufeff").startswith("#EXTM3U"):
                 return None
         return filter_m3u8(text, final_url)

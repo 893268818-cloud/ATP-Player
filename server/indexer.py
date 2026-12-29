@@ -1,6 +1,7 @@
 """增量索引：扫描来源 → 合并到 title / episode。扫描在后台线程执行，写入串行化。"""
 import logging
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,24 @@ def sync_favorites(db):
     db.execute("UPDATE favorite SET fav_key='local:' || title_id WHERE kind='local' AND title_id IS NOT NULL")
 
 
+class TitleIndex:
+    """合并期间放在内存里的片名表。逐条查库要整表比对，条目多时会长时间占住写锁。"""
+
+    COLUMNS = ("id", "slug", "original_name", "year", "overview", "genres", "rating", "poster", "backdrop")
+
+    def __init__(self, db):
+        self.groups: dict[str, list[dict]] = {}
+        for row in db.execute(f"SELECT {', '.join(self.COLUMNS)} FROM title ORDER BY id"):
+            self.add(dict(row))
+
+    def add(self, row: dict):
+        self.groups.setdefault(row["slug"].split("|", 1)[0], []).append(row)
+
+    def named(self, base: str) -> list[dict]:
+        return [row for row in self.groups.get(base.split("|", 1)[0], ())
+                if row["slug"] == base or row["slug"].startswith(f"{base}|")]
+
+
 def sort_key(label: str) -> str:
     parts = natural_order(label)
     return "|".join(f"{p:010d}" if kind == 0 else str(p) for kind, p in parts)
@@ -66,21 +85,37 @@ class Indexer:
             if source_id in self.running:
                 return
             self.running.add(source_id)
-        with self.db.connect() as db:
-            db.execute("UPDATE source SET status='scanning', message='' WHERE id=?", (source_id,))
-        self.pool.submit(self._run, source_id)
+        try:
+            self._set_status(source_id, "scanning")
+            self.pool.submit(self._run, source_id)
+        except Exception:  # 没排上队就撤销登记，否则这个来源再也扫不了
+            with self.lock:
+                self.running.discard(source_id)
+            raise
+
+    def _set_status(self, source_id: int, status: str, message: str = "", scanned_at: float | None = None):
+        with self.db.write_lock, self.db.connect() as db:
+            db.execute("UPDATE source SET status=?, message=?, scanned_at=COALESCE(?, scanned_at) WHERE id=?",
+                       (status, message, scanned_at, source_id))
 
     def schedule_all(self):
         with self.db.connect() as db:
             ids = [row[0] for row in db.execute("SELECT id FROM source")]
         for source_id in ids:
-            self.schedule(source_id)
+            try:
+                self.schedule(source_id)
+            except sqlite3.Error:  # 一个来源排不上不影响启动和其他来源
+                log.exception("source could not be scheduled: %s", source_id)
 
     def _run(self, source_id: int):
         try:
             self.scan(source_id)
         except Exception:  # 扫描失败只影响该来源
             log.exception("scan failed: %s", source_id)
+            try:
+                self._set_status(source_id, "error", "扫描时出错，请重新扫描。", time.time())
+            except sqlite3.Error:
+                log.exception("scan status could not be saved: %s", source_id)
         finally:
             with self.lock:
                 self.running.discard(source_id)
@@ -95,11 +130,8 @@ class Indexer:
             entries = list(PROVIDERS[row["kind"]].entries(Path(row["path"])))
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             message = str(exc) if isinstance(exc, ValueError) else "来源无法读取，请检查路径是否存在。"
-            with self.db.connect() as db:
-                db.execute(
-                    "UPDATE source SET status='error', message=?, scanned_at=? WHERE id=?",
-                    (message, started, source_id),
-                )
+            log.warning("source %s unreadable: %s", source_id, exc)
+            self._set_status(source_id, "error", message, started)
             return
         with self.db.write_lock, self.db.connect() as db:
             self._merge(db, source_id, entries, started)
@@ -107,13 +139,14 @@ class Indexer:
 
     def _merge(self, db, source_id: int, entries: list[Entry], now: float):
         seen = set()
+        titles = TitleIndex(db)
         for entry in entries:
             name, year = split_year(entry.title.strip(), entry.meta.year)
             if not name:
                 continue
             # 剧集的元数据年份可能是单季年份，不能用来区分两部剧
             identity_year = year or (None if entry.episode else entry.meta.year)
-            title_id = self._upsert_title(db, name, year, identity_year, entry, now)
+            title_id = self._upsert_title(db, titles, name, year, identity_year, entry, now)
             season, number = episode_numbers(entry.episode)
             db.execute(
                 """
@@ -144,22 +177,20 @@ class Indexer:
         )
 
     @staticmethod
-    def _find_title(db, base: str, year: int | None):
+    def _find_title(titles: "TitleIndex", base: str, year: int | None):
         """同名影片按年份区分；任意一方年份未知时视为同一部。"""
-        rows = db.execute(
-            "SELECT * FROM title WHERE slug=? OR substr(slug, 1, ?)=? ORDER BY id",
-            (base, len(base) + 1, f"{base}|"),
-        ).fetchall()
+        rows = titles.named(base)
         unknown = next((row for row in rows if row["year"] is None), None)
         if year is None:
             return unknown or (rows[0] if rows else None)
         return next((row for row in rows if row["year"] == year), unknown)
 
     @staticmethod
-    def _upsert_title(db, name: str, year: int | None, identity_year: int | None, entry: Entry, now: float) -> int:
+    def _upsert_title(db, titles: "TitleIndex", name: str, year: int | None, identity_year: int | None,
+                      entry: Entry, now: float) -> int:
         base = slug_of(name)
         meta = entry.meta
-        row = Indexer._find_title(db, base, identity_year)
+        row = Indexer._find_title(titles, base, identity_year)
         if row is None:
             slug = f"{base}|{identity_year}" if identity_year else base
             full, initials = pinyin_keys(name)
@@ -170,6 +201,11 @@ class Indexer:
                 (slug, name, meta.original_name, year or meta.year, meta.overview, "/".join(meta.genres),
                  meta.rating, meta.poster, meta.backdrop, full, initials, now, now),
             )
+            titles.add({
+                "id": cursor.lastrowid, "slug": slug, "original_name": meta.original_name,
+                "year": year or meta.year, "overview": meta.overview, "genres": "/".join(meta.genres),
+                "rating": meta.rating, "poster": meta.poster, "backdrop": meta.backdrop,
+            })
             return cursor.lastrowid
         # 只补空字段，不用空值覆盖已有元数据（多个来源合并同一部剧）
         updates = {
@@ -182,4 +218,5 @@ class Indexer:
             assignments = ", ".join(f"{k}=?" for k in changes)
             db.execute(f"UPDATE title SET {assignments}, updated_at=? WHERE id=?",
                        (*changes.values(), now, row["id"]))
+            row.update(changes)
         return row["id"]

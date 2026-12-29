@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -8,6 +9,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtNetwork import QLocalSocket
+
+from app_log import without_queries
+from child_jobs import bind_to_parent
+
+log = logging.getLogger("hls.player")
 
 
 DEFAULT_VOLUME = 50
@@ -38,6 +44,7 @@ class MpvPlayer(QObject):
         if sys.platform == "darwin":
             self.socket_directory = tempfile.TemporaryDirectory(prefix="atp-", dir="/tmp")
             self.pipe_name = str(Path(self.socket_directory.name) / "mpv.sock")
+        self.address = ""
         self.pending_load = None
         self.deadline = 0.0
         self.request_id = 0
@@ -52,6 +59,7 @@ class MpvPlayer(QObject):
         self.process = QProcess(self)
         self.process.setStandardOutputFile(QProcess.nullDevice())
         self.process.setStandardErrorFile(QProcess.nullDevice())
+        self.process.started.connect(lambda: bind_to_parent(self.process.processId()))
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
         self.socket = QLocalSocket(self)
@@ -69,6 +77,7 @@ class MpvPlayer(QObject):
         self.selected_entry = None
         self.load_timer.stop()
         self.pending_load = (url, start)
+        self.address = url
         if self.socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
             self._send_load()
             return
@@ -124,10 +133,6 @@ class MpvPlayer(QObject):
     def set_mute(self, muted: bool):
         self.muted = bool(muted)
         self._send(["set_property", "mute", self.muted])
-
-    def set_muted(self, muted: bool):
-        """Compatibility alias used by the PlayerWindow audio controls."""
-        self.set_mute(muted)
 
     def set_speed(self, speed: float):
         self.speed = max(0.25, min(4.0, float(speed)))
@@ -214,7 +219,7 @@ class MpvPlayer(QObject):
     def _connected(self):
         self.retry.stop()
         self.set_volume(self.volume)
-        self.set_muted(self.muted)
+        self.set_mute(self.muted)
         self.set_speed(self.speed)
         for index, property_name in enumerate(self.observed_properties, 1):
             self._send(["observe_property", index, property_name])
@@ -291,7 +296,7 @@ class MpvPlayer(QObject):
         if reason == "eof":
             self.ended.emit()
         elif reason == "error":
-            self._fail("无法播放这个地址。请检查链接是否有效，或换一个地址重试。", can_switch=True)
+            self._fail("无法播放这个地址。请检查链接是否有效，或换一个地址重试。", can_switch=True, reason=message.get("file_error"))
 
     def _command_reply(self, message: dict):
         request = self.requests.pop(message["request_id"], None)
@@ -308,7 +313,7 @@ class MpvPlayer(QObject):
                 self.selected_entry = entry
                 self._notify_loaded()
             else:
-                self._fail("播放器未能打开这个地址，请重试。", can_switch=True)
+                self._fail("播放器未能打开这个地址，请重试。", can_switch=True, reason=message.get("error"))
         elif action == "seek" and not success:
             self.seek_failed.emit("此次定位未成功，播放器仍可继续播放。")
         elif action == "capture":
@@ -323,14 +328,16 @@ class MpvPlayer(QObject):
 
     def _process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self._fail("mpv 无法启动，请检查播放组件。")
+            self._fail("mpv 无法启动，请检查播放组件。", reason=self.process.errorString())
 
-    def _process_finished(self, *_):
+    def _process_finished(self, code=0, *_):
         if not self.closing:
             self.socket.abort()
-            self._fail("播放器已退出，点击播放可重新启动。")
+            self._fail("播放器已退出，点击播放可重新启动。", reason=f"退出码 {code}")
 
-    def _fail(self, message: str, *, can_switch: bool = False):
+    def _fail(self, message: str, *, can_switch: bool = False, reason=None):
+        if not self.closing:
+            log.warning("%s 原因：%s；地址：%s", message, reason or "未提供", without_queries(self.address))
         self.retry.stop()
         self.load_timer.stop()
         self.load_number += 1

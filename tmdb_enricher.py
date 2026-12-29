@@ -122,8 +122,8 @@ def _load_disk_cache(data_dir: Path | None):
                     _cache[ck] = (exp, payload)
             while len(_cache) > CACHE_LIMIT:
                 _cache.popitem(last=False)
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        log.warning("影片资料缓存无法读取，将重新获取：%s", exc)
 
 
 def _save_disk_cache(data_dir: Path | None):
@@ -142,8 +142,8 @@ def _save_disk_cache(data_dir: Path | None):
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, path)
-    except OSError:
-        pass
+    except OSError as exc:
+        log.warning("影片资料缓存无法保存：%s", exc)
 
 
 def resolve_tmdb_key(data_dir: Path | None = None) -> str:
@@ -158,8 +158,8 @@ def resolve_tmdb_key(data_dir: Path | None = None) -> str:
                     key = str(payload.get("tmdb_api_key") or "").strip()
                     if key:
                         return key
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                log.warning("设置文件无法读取，影片资料暂不可用：%s", exc)
     return ""
 
 

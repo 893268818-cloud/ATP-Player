@@ -1,33 +1,25 @@
+"""播放窗口的公共部分：画面、进度条、续播；desktop.py 在此之上加片库和播放增强。"""
 import math
 import sqlite3
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QActionGroup, QFont
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
-    QStyleOptionSlider, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizePolicy, QSlider,
+    QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
-from atp_config import APP_NAME, DATA, ROOT, create_application
-from library_panel import LibraryPanel
-from media_catalog import MediaCatalog, MediaItem
-from mpv_player import DEFAULT_VOLUME, MpvPlayer
+from atp_config import APP_NAME, DATA, ROOT
+from media_catalog import MediaItem
+from mpv_player import MpvPlayer
 from qt_glass import install_glass_button, install_glass_panel
 from resume_store import ResumeStore
 
 
-PROJECT_MPV = ROOT / "runtime" / "mpv" / "mpv.exe"
-DEFAULT_MPV = (
-    PROJECT_MPV if PROJECT_MPV.is_file()
-    else ROOT.parent.parent / "tools" / "mpv-20261204" / "mpv.exe"
-)
+DEFAULT_MPV = ROOT / "runtime" / "mpv" / "mpv.exe"
 DATABASE = DATA / "progress.sqlite3"
 SLIDER_STEPS = 10_000
-PLAYBACK_SPEEDS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 STYLE = """
 QMainWindow, QWidget#main { background: #08090b; color: #f5f5f7; }
@@ -145,13 +137,7 @@ class PlayerWindow(QMainWindow):
     def __init__(self, store: ResumeStore, executable: Path = DEFAULT_MPV):
         super().__init__()
         self.store = store
-        self.settings = QSettings(str(store.database.parent / "player.ini"), QSettings.Format.IniFormat, self)
-        self.catalog = MediaCatalog(store.database)
         self.player = MpvPlayer(executable, self)
-        self.player.set_volume(self.settings.value("audio/volume", DEFAULT_VOLUME, type=int))
-        self.player.set_muted(self.settings.value("audio/muted", False, type=bool))
-        speed = self.settings.value("playback/speed", 1.0, type=float)
-        self.player.set_speed(speed if speed in PLAYBACK_SPEEDS else 1.0)
         self.url = ""
         self.resume_key = ""
         self.online_player = None
@@ -195,33 +181,8 @@ class PlayerWindow(QMainWindow):
         layout.setSpacing(12)
         self.main_layout = layout
 
-        self.heading = QLabel(APP_NAME)
-        self.heading.setObjectName("heading")
-        layout.addWidget(self.heading)
-
-        self.library = LibraryPanel(self.catalog, self)
-        self.library.play_requested.connect(self.open_library_item)
-        layout.addWidget(self.library)
-
-        self.address_bar = QWidget()
-        address_row = QHBoxLayout(self.address_bar)
-        address_row.setContentsMargins(0, 0, 0, 0)
-        address_row.setSpacing(10)
-        self.address = QLineEdit()
-        self.address.setAccessibleName("播放地址")
-        self.address.setPlaceholderText("粘贴 .m3u8 地址")
-        self.address.returnPressed.connect(self.open_address)
-        address_row.addWidget(self.address, 1)
-        self.open_button = QPushButton("播放")
-        self.open_button.setObjectName("play")
-        self.open_button.setMinimumWidth(86)
-        install_glass_button(self.open_button, variant="primary", radius=13.0)
-        self.open_button.clicked.connect(self.open_address)
-        address_row.addWidget(self.open_button)
-        layout.addWidget(self.address_bar)
-
         self.screen = QStackedWidget()
-        self.placeholder = QLabel("搜索片名或粘贴播放地址")
+        self.placeholder = QLabel("")
         self.placeholder.setObjectName("placeholder")
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screen.addWidget(self.placeholder)
@@ -263,8 +224,6 @@ class PlayerWindow(QMainWindow):
         self.clock.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.clock.setMinimumWidth(118)
         progress_row.addWidget(self.clock)
-        if type(self) is PlayerWindow:
-            self._build_standalone_audio_controls(progress_row)
         controls_layout.addLayout(progress_row)
 
         footer = QHBoxLayout()
@@ -285,82 +244,11 @@ class PlayerWindow(QMainWindow):
         controls_layout.addLayout(footer)
         layout.addWidget(controls)
         self.setCentralWidget(main)
-        self.library.query.setFocus()
-
-    def _build_standalone_audio_controls(self, progress_row):
-        """PlayerWindow's own audio controls; DesktopWindow owns its richer footer."""
-        self.speed_button = QPushButton(f"倍速 {self.player.speed:g}×")
-        self.speed_button.setToolTip("调整播放倍速")
-        speed_menu = QMenu(self.speed_button)
-        speed_group = QActionGroup(speed_menu)
-        for speed in PLAYBACK_SPEEDS:
-            action = speed_menu.addAction(f"{speed:g}×")
-            action.setData(speed)
-            action.setCheckable(True)
-            speed_group.addAction(action)
-            action.setChecked(speed == self.player.speed)
-        speed_group.triggered.connect(lambda action: self._set_speed(action.data()))
-        self.speed_button.setMenu(speed_menu)
-        progress_row.addWidget(self.speed_button)
-        self.mute_button = QPushButton("取消静音" if self.player.muted else "静音")
-        self.mute_button.setFixedWidth(78)
-        self.mute_button.setCheckable(True)
-        self.mute_button.setChecked(self.player.muted)
-        self.mute_button.toggled.connect(self._set_muted)
-        progress_row.addWidget(self.mute_button)
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setAccessibleName("音量")
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setPageStep(10)
-        self.volume_slider.setFixedWidth(100)
-        self.volume_slider.setValue(self.player.volume)
-        self.volume_slider.valueChanged.connect(self._set_volume)
-        progress_row.addWidget(self.volume_slider)
-        self.volume_label = QLabel(f"音量 {self.player.volume}%")
-        self.volume_label.setFixedWidth(76)
-        progress_row.addWidget(self.volume_label)
-
-    def _set_speed(self, speed: float):
-        self.player.set_speed(speed)
-        self.speed_button.setText(f"倍速 {speed:g}×")
-        self.settings.setValue("playback/speed", speed)
-
-    def _set_volume(self, volume: int):
-        self.player.set_volume(volume)
-        self.volume_label.setText(f"音量 {volume}%")
-        self.settings.setValue("audio/volume", volume)
-        if volume > 0 and self.mute_button.isChecked():
-            self.mute_button.setChecked(False)
-
-    def _set_muted(self, muted: bool):
-        self.player.set_muted(muted)
-        self.mute_button.setText("取消静音" if muted else "静音")
-        self.settings.setValue("audio/muted", muted)
-
-    def open_address(self):
-        url = self.address.text().strip()
-        try:
-            parsed = urlsplit(url)
-            valid = parsed.scheme in {"http", "https"} and parsed.hostname and not any(c.isspace() for c in url)
-        except ValueError:
-            valid = False
-        if not valid:
-            self.status.setText("请输入完整的 HTTP 或 HTTPS 播放地址。")
-            return
-
-        self._play(url)
 
     def open_library_item(self, item: MediaItem):
-        if item.kind != "online-episode":
-            self._play(item.address, item.label)
-            return
-
         if self.online_player is None:
-            try:
-                from online_playback import OnlinePlayback
-            except ImportError:
-                self.status.setText("当前 PySide6 环境缺少 Qt WebEngine，无法打开在线剧集。")
-                return
+            from online_playback import OnlinePlayback
+
             self.online_player = OnlinePlayback(self)
             self.online_player.ready.connect(self._online_ready)
             self.online_player.failed.connect(self._online_failed)
@@ -420,7 +308,6 @@ class PlayerWindow(QMainWindow):
     def _loaded(self):
         self.loading = False
         self.playable = True
-        self.open_button.setEnabled(True)
         self.pause_button.setEnabled(True)
         self._capture_position()
         self._update_progress()
@@ -531,36 +418,14 @@ class PlayerWindow(QMainWindow):
         self._save_position()
         self.loading = False
         self._reset_timeline()
-        self.open_button.setEnabled(True)
         self.placeholder.setText("播放未能开始")
         self.screen.setCurrentWidget(self.placeholder)
         self.status.setText(message)
 
     def closeEvent(self, event):
         self.save_timer.stop()
-        self.library.stop()
         if self.online_player is not None:
             self.online_player.close()
         self._save_position()
         self.player.close()
         super().closeEvent(event)
-
-
-def main():
-    application = create_application()
-    if sys.platform == "win32":
-        application.setFont(QFont("Microsoft YaHei UI", 10))
-    application.setStyleSheet(STYLE)
-    try:
-        window = PlayerWindow(ResumeStore(DATABASE))
-    except (OSError, sqlite3.Error):
-        QMessageBox.critical(None, APP_NAME, "无法创建本地续播记录，请检查数据目录的写入权限。")
-        return 1
-    window.show()
-    result = application.exec()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    return result
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

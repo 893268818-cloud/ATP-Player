@@ -27,8 +27,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Setup HLS Player.ps1"
 
 脚本会创建 `.venv` 并安装运行依赖。如果目录中没有 mpv，脚本会使用源码复现包内的压缩包，或下载并校验固定版本的 mpv。
 
-- 入口：`desktop.py`。旧的单窗口播放器 `app.py` 仍可单独运行。
-- 数据：`data\library.sqlite3` 存片库索引，`data\progress.sqlite3` 存续播进度（与 `app.py` 共用），`data\app.log` 是日志。
+- 入口：`desktop.py`。`app.py` 是播放窗口的公共部分，不单独运行。
+- 数据：`data\library.sqlite3` 存片库索引，`data\progress.sqlite3` 存续播进度，`data\app.log` 是日志。
 - 测试：`.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v`
 - 桌面播放联调可运行 `.\.venv\Scripts\python.exe -B -m tests.smoke_desktop`。需要 Windows 桌面会话，会短暂打开片库窗口。
 - 只调试后端：`.\.venv\Scripts\python.exe -B -m server`，然后打开 http://127.0.0.1:8765/docs 查看接口文档。

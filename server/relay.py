@@ -71,13 +71,16 @@ class Relay:
         is_playlist = "mpegurl" in content_type or str(upstream.url).split("?")[0].lower().endswith(".m3u8")
         if is_playlist:
             chunks, size = [], 0
-            async for chunk in upstream.aiter_bytes():
-                size += len(chunk)
-                if size > PLAYLIST_LIMIT:
-                    await upstream.aclose()
-                    raise HTTPException(502, "播放清单过大")
-                chunks.append(chunk)
-            await upstream.aclose()
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    size += len(chunk)
+                    if size > PLAYLIST_LIMIT:
+                        raise HTTPException(502, "播放清单过大")
+                    chunks.append(chunk)
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "片源连接中断") from exc
+            finally:
+                await upstream.aclose()
             text = b"".join(chunks).decode("utf-8", errors="replace")
             if text.lstrip("﻿").startswith("#EXTM3U"):
                 return Response(self.rewrite(text, str(upstream.url)), media_type="application/vnd.apple.mpegurl",

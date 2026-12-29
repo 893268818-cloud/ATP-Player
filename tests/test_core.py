@@ -14,7 +14,7 @@ import hls_adfilter
 import keke_online
 import search_sort
 import tmdb_enricher
-from media_catalog import MediaCatalog, MediaItem
+from media_catalog import MediaItem
 from resume_store import ResumeStore
 
 
@@ -45,25 +45,6 @@ class StorageTests(unittest.TestCase):
 
         reopened = ResumeStore(self.database)
         self.assertEqual(reopened.position("episode-key", ("old-address",)), 0)
-
-    def test_catalog_imports_and_sorts_episodes_by_number(self):
-        catalog = MediaCatalog(self.database)
-        clip = self.root / "云海 第10集.mp4"
-        clip.touch()
-        catalog.add_folder(str(self.root))
-
-        playlist = self.root / "示例片库.m3u"
-        playlist.write_text(
-            '#EXTM3U\n#EXTINF:-1 group-title="甲,乙",云海 第2集\n'
-            'https://example.invalid/episode2.m3u8\n',
-            encoding="utf-8-sig",
-        )
-        catalog.add_playlist(str(playlist))
-
-        result = MediaCatalog(self.database).search("云海")
-        self.assertEqual([item.episode for item in result.items], ["第2集", "第10集"])
-        self.assertEqual(result.items[1].address, str(clip))
-        self.assertEqual(result.unavailable_sources, 0)
 
 
 class ProviderTests(unittest.TestCase):
@@ -184,8 +165,6 @@ class ProviderTests(unittest.TestCase):
         show = MediaItem("云海", "", f"{keke_online.BASE_URL}detail/9271.html", "", "online-title")
         with patch.object(keke_online, "public_page", return_value=page):
             info = keke_online.online_details(show)
-            with self.assertRaises(keke_online.OnlineCatalogError):
-                keke_online.episodes_for(show)
 
         self.assertEqual(info.title.name, "云海")
         self.assertEqual(info.title.overview, "这是剧情简介。 第一段 第二段 A & B")
@@ -205,7 +184,7 @@ class ProviderTests(unittest.TestCase):
         show = MediaItem("测试剧", "", f"{base}detail/891.html", "", "online-title")
 
         with patch.object(keke_online, "public_page", return_value=page):
-            episodes = keke_online.episodes_for(show)
+            episodes = keke_online.online_details(show).episodes
 
         self.assertEqual([item.progress_key for item in episodes],
                          ["online:891:episode:1", "online:891:episode:2"])

@@ -49,7 +49,6 @@ from .search import SearchEngine, SearchKind
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 STATIC = Path(__file__).resolve().parent / "static"
-LEGACY_DEMO = Path(__file__).resolve().parent / "demo" / "demo.m3u"
 DATA = Path(os.environ.get("HLS_DATA_DIR", ROOT / "data"))
 TOKEN = os.environ.get("HLS_TOKEN", "")
 FINISHED_RATIO = 0.95
@@ -112,11 +111,6 @@ class Services:
 async def lifespan(app: FastAPI):
     services = Services(DATA)
     app.state.services = services
-    with services.db.write_lock, services.db.connect() as db:
-        removed = db.execute("DELETE FROM source WHERE kind='playlist' AND path=?", (str(LEGACY_DEMO),))
-        if removed.rowcount:
-            db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
-            sync_favorites(db)
     services.indexer.schedule_all()
     yield
     services.indexer.pool.shutdown(wait=False, cancel_futures=True)
@@ -1091,7 +1085,7 @@ def add_source(request: Request, body: SourceIn):
         raise HTTPException(422, "请填写存在的视频文件夹，或 M3U / M3U8 片库文件路径")
     path = path.resolve()
     services = svc(request)
-    with services.db.connect() as db:
+    with services.db.write_lock, services.db.connect() as db:
         if db.execute("SELECT 1 FROM source WHERE path=?", (str(path),)).fetchone():
             raise HTTPException(409, "这个来源已经添加过了")
         cursor = db.execute("INSERT INTO source (kind, path, name) VALUES (?, ?, ?)",

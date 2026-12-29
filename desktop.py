@@ -24,6 +24,7 @@ import urllib.request
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 
+from app_log import setup_logging
 from atp_config import APP_NAME, DATA, create_application
 
 DATA.mkdir(parents=True, exist_ok=True)
@@ -31,10 +32,7 @@ TOKEN = secrets.token_urlsafe(32)
 os.environ["HLS_DATA_DIR"] = str(DATA)
 os.environ["HLS_TOKEN"] = TOKEN  # 必须在导入 server.main 之前设置
 
-logging.basicConfig(
-    filename=DATA / "app.log", level=logging.INFO, encoding="utf-8",
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-)
+setup_logging(DATA)
 
 import shiboken6  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QFile, QObject, QSettings, Qt, QTimer, QUrl, Signal, Slot  # noqa: E402
@@ -57,6 +55,7 @@ import marquee_shield  # noqa: E402
 from media_catalog import VIDEO_SUFFIXES, MediaItem, normalized  # noqa: E402
 from online_playback import OnlinePlayback, clear_probe_cache  # noqa: E402
 from qt_glass import install_glass_button, install_glass_panel  # noqa: E402
+from progress_reports import ProgressReports  # noqa: E402
 from resume_store import OnlineResume, ResumeStore  # noqa: E402
 import stream_prober  # noqa: E402
 
@@ -69,6 +68,7 @@ AUTO_LINE_LIMIT = 4
 MAC_AUTO_LINE = sys.platform == "darwin"
 AUTO_PROBE_LIMIT = 3
 PROBE_COLLECT_MS = 850
+PREPARE_TIMEOUT_MS = 13_000  # 略长于 stream_prober.TOTAL_TIMEOUT，后台按时收尾时用它的结果
 PROBE_FAST_GRACE_MS = 350
 WEBENGINE_CACHE_MAX_BYTES = 32 * 1024 * 1024
 WEBENGINE_CACHE_TRIM_BYTES = 48 * 1024 * 1024
@@ -149,14 +149,14 @@ class EmbeddedServer:
         if services is not None:
             services.clear_clean_playlists()
 
-    def api(self, method: str, path: str, body: dict | None = None):
+    def api(self, method: str, path: str, body: dict | None = None, *, timeout: float = 5):
         request = urllib.request.Request(
             self.base + path, method=method,
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
         )
         try:
-            with self.opener.open(request, timeout=5) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 payload = response.read()
         except HTTPError as exc:
             try:
@@ -242,6 +242,7 @@ if (location.origin === {json.dumps(origin.toString())}) {{
 class DesktopWindow(PlayerWindow):
     ad_filter_finished = Signal(int, object, str, object, object)
     stream_probed = Signal(int, object, int, object)
+    library_stale = Signal(object)
 
     def __init__(self, store: ResumeStore, server: EmbeddedServer | None = None):
         super().__init__(store)
@@ -270,6 +271,12 @@ class DesktopWindow(PlayerWindow):
         self.probe_collect_timer = QTimer(self)
         self.probe_collect_timer.setSingleShot(True)
         self.probe_collect_timer.timeout.connect(self._commit_best_probe)
+        self.prepare_timer = QTimer(self)  # 片源迟迟没有结果时不再等，直接交给播放器
+        self.prepare_timer.setSingleShot(True)
+        self.prepare_timer.timeout.connect(self._online_prepare_timed_out)
+        self.preparing: tuple[MediaItem, str] | None = None
+        self.reports = ProgressReports()
+        self.library_stale.connect(self._refresh_library)
         self.line_probe_history: dict[str, stream_prober.StreamProbeResult] = {}
         self.line_health: dict[str, tuple[int, int]] = {}
         self.current_variants: tuple[stream_prober.QualityVariant, ...] = ()
@@ -339,7 +346,7 @@ class DesktopWindow(PlayerWindow):
             )
             self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
 
-        # 播放页：沿用 PlayerWindow 的界面，隐藏旧的搜索区和地址栏，加上返回栏与播控增强
+        # 播放页：沿用 PlayerWindow 的界面，加上返回栏与播控增强
         player_page = self.takeCentralWidget()
         self.player_page = player_page
         self._floating_hud = sys.platform == "darwin"
@@ -347,8 +354,6 @@ class DesktopWindow(PlayerWindow):
             player_page.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
             player_page.setMouseTracking(True)
             self.screen.setMouseTracking(True)
-        for widget in (self.heading, self.library, self.address_bar):
-            widget.hide()
         self.player_bar = self._build_player_bar()
         self.player_top_row = QWidget()
         if self._floating_hud:
@@ -806,6 +811,28 @@ class DesktopWindow(PlayerWindow):
 
     # ---------- 播放 ----------
 
+    def _reset_playback(self):
+        """停掉上一个视频的计时、测速与探测，先记下它的进度，再清空片源信息。"""
+        self.next_timer.stop()
+        self.prepare_timer.stop()
+        self.buffer_switch_timer.stop()
+        self.line_speed.cancel()
+        self._cancel_online_probes()
+        if self.online_player is not None and self.online_player.item is not None:
+            self.online_player.reset()
+        self._save_position()  # 要在清空片源信息之前，否则会记到别的视频上
+        self.episode = None
+        self.online_details = None
+        self.online_line = None
+        self.online_source_url = ""
+        self.ad_filter_generation += 1
+        self.ad_filter_summary = ""
+        self.current_variants = ()
+        self.current_variant_url = ""
+        self.current_quality_summary = ""
+        self._sync_quality_button()
+        self._reset_marquee_state()
+
     def play_local_file(self, filename: str):
         """Play a video passed on the command line without starting the library."""
         path = Path(filename)
@@ -820,43 +847,15 @@ class DesktopWindow(PlayerWindow):
             QMessageBox.warning(self, APP_NAME, "找不到这个视频文件，或当前无法读取。")
             return
 
-        self.next_timer.stop()
-        self.line_speed.cancel()
-        self._cancel_online_probes()
-        self.buffer_switch_timer.stop()
-        self._save_position()
-        self.episode = None
-        self.online_details = None
-        self.online_line = None
-        self.online_source_url = ""
-        self.ad_filter_generation += 1
-        self.ad_filter_summary = ""
-        self.current_variants = ()
-        self.current_variant_url = ""
-        self.current_quality_summary = ""
-        self._sync_quality_button()
-        self._reset_marquee_state()
+        self._reset_playback()
         self._show_player(path.stem, False, False)
         self._play(str(path), path.stem)
 
     def play_episode(self, episode_id: int):
+        self.reports.flush(1)  # 刚退出又点开同一集时，先等进度写完
         info = self.server.api("GET", f"/api/episodes/{episode_id}")
-        self.next_timer.stop()
-        self._cancel_online_probes()
-        self.line_speed.cancel()
-        self.buffer_switch_timer.stop()
-        self._save_position()  # 先给上一集记账，再切换 self.episode
+        self._reset_playback()
         self.episode = info
-        self.online_details = None
-        self.online_line = None
-        self.online_source_url = ""
-        self.ad_filter_generation += 1
-        self.ad_filter_summary = ""
-        self.current_variants = ()
-        self.current_variant_url = ""
-        self.current_quality_summary = ""
-        self._sync_quality_button()
-        self._reset_marquee_state()
         label = f"{info['name']} · {info['label']}" if info["label"] else info["name"]
         self._show_player(label, info["previous"] is not None, info["next"] is not None)
         self._play(info["address"], label, info["address"])
@@ -865,12 +864,7 @@ class DesktopWindow(PlayerWindow):
     def play_online_episode(self, line: OnlineLine, index: int, *, details: OnlineDetails | None = None,
                             same_episode: bool = False, probe_backups: bool = False,
                             message: str = "", choose_fastest: bool = False):
-        self.next_timer.stop()
-        self.line_speed.cancel()
-        self._cancel_online_probes()
-        self.buffer_switch_timer.stop()
-        if self.online_player is not None and self.online_player.item is not None:
-            self.online_player.reset()
+        details = details or self.online_details
         if same_episode:
             self._remember_online_position()
         else:
@@ -878,20 +872,10 @@ class DesktopWindow(PlayerWindow):
             self.online_paused = False
             self.online_tried_lines.clear()
             self.online_auto_switches = 0
-        self._save_position()
-        self.episode = None
-        if details is not None:
-            self.online_details = details
+        self._reset_playback()
+        self.online_details = details
         self.online_line = line
         self.online_index = index
-        self.online_source_url = ""
-        self.ad_filter_generation += 1
-        self.ad_filter_summary = ""
-        self.current_variants = ()
-        self.current_variant_url = ""
-        self.current_quality_summary = ""
-        self._sync_quality_button()
-        self._reset_marquee_state()
         self.player.stop()
         self._reset_timeline()
         self.loading = True
@@ -996,7 +980,11 @@ class DesktopWindow(PlayerWindow):
         self.probe_inflight_streams += 1
 
         def worker():
-            result = stream_prober.probe_stream(address)
+            try:
+                result = stream_prober.probe_stream(address)
+            except Exception as exc:
+                log.exception("stream probe failed")
+                result = stream_prober.failed_probe(address, str(exc))
             self.stream_probed.emit(generation, line, index, result)
 
         threading.Thread(target=worker, name="stream-probe", daemon=True).start()
@@ -1104,6 +1092,8 @@ class DesktopWindow(PlayerWindow):
             return
         safe_address = stream_prober.sanitize_url(address)
         self.online_source_url = safe_address
+        self.preparing = None
+        self.prepare_timer.stop()
         self.ad_filter_generation += 1
         self.ad_filter_summary = ""
         target_url = stream_prober.sanitize_url(forced_variant_url) if forced_variant_url else safe_address
@@ -1130,22 +1120,43 @@ class DesktopWindow(PlayerWindow):
             skip_ads = self.skip_ads_enabled
             self.status.setText("正在解析清晰度并过滤插播广告…" if skip_ads else "正在解析清晰度与播放地址…")
 
+            self.preparing = (item, target_url)
+            self.prepare_timer.start(PREPARE_TIMEOUT_MS)
+
             def worker():
-                probe = stream_prober.probe_stream(target_url)
-                filtered = None
-                if skip_ads and probe.playable and probe.media_text and not probe.has_separate_audio:
-                    filtered = hls_adfilter.filter_prefetched_m3u8(probe.media_text, probe.media_url)
-                elif skip_ads and not probe.playable:
-                    filtered = hls_adfilter.prepare_clean_playlist(target_url, timeout=4.0)
-                self.ad_filter_finished.emit(generation, item, target_url, filtered, probe.without_payload())
+                probe = filtered = None
+                deadline = time.monotonic() + stream_prober.TOTAL_TIMEOUT
+                try:
+                    probe = stream_prober.probe_stream(target_url, deadline=deadline)
+                    if skip_ads and probe.playable and probe.media_text and not probe.has_separate_audio:
+                        filtered = hls_adfilter.filter_prefetched_m3u8(probe.media_text, probe.media_url)
+                    elif skip_ads and not probe.playable:
+                        filtered = hls_adfilter.prepare_clean_playlist(target_url, timeout=4.0, deadline=deadline)
+                    probe = probe.without_payload()
+                except Exception:
+                    log.exception("online preparation failed")
+                self.ad_filter_finished.emit(generation, item, target_url, filtered, probe)
 
             threading.Thread(target=worker, name="hls-prepare", daemon=True).start()
             return
         self._start_online_media(item, target_url)
 
+    def _online_prepare_timed_out(self):
+        preparing, self.preparing = self.preparing, None
+        if preparing is None or not self.online_line:
+            return
+        item, address = preparing
+        if self.online_line.episodes[self.online_index] != item:
+            return
+        log.warning("online preparation timed out: %s", item.label)
+        self.ad_filter_generation += 1
+        self._start_online_media(item, address)
+
     def _on_ad_filter_finished(self, generation: int, item: MediaItem, address: str, result, probe):
         if generation != self.ad_filter_generation:
             return
+        self.preparing = None
+        self.prepare_timer.stop()
         if not self.online_line or self.online_line.episodes[self.online_index] != item:
             return
         play_url = address
@@ -1901,11 +1912,20 @@ class DesktopWindow(PlayerWindow):
         ), seconds, finished=finished)
 
     def _report(self, seconds: float, duration: float | None):
-        try:
-            self.server.api("PUT", f"/api/episodes/{self.episode['id']}/progress",
-                            {"seconds": max(0.0, seconds), "duration": duration})
-        except ApiError as exc:
-            log.warning("progress report failed: %s", exc)
+        episode_id = self.episode["id"]
+        self._send_report(("local", episode_id), f"/api/episodes/{episode_id}/progress",
+                          {"seconds": max(0.0, seconds), "duration": duration})
+
+    def _send_report(self, key: tuple, path: str, body: dict):
+        server = self.server
+
+        def send():
+            try:
+                server.api("PUT", path, body, timeout=30)
+            except ApiError as exc:
+                log.warning("progress report failed: %s", exc)
+
+        self.reports.put(key, send)
 
     def _report_online(self, seconds: float, duration: float | None):
         if not self.online_details or not self.online_line:
@@ -1914,19 +1934,17 @@ class DesktopWindow(PlayerWindow):
             return
         title = self.online_details.title
         item = self.online_line.episodes[self.online_index]
-        try:
-            self.server.api("PUT", "/api/online/history", {
-                "work_id": str(title.id),
-                "name": title.name,
-                "poster": title.poster,
-                "line_id": self.online_line.id,
-                "episode_label": item.episode or "正片",
-                "progress_key": item.progress_key or item.address,
-                "seconds": max(0.0, seconds),
-                "duration": duration,
-            })
-        except ApiError as exc:
-            log.warning("online history report failed: %s", exc)
+        progress_key = item.progress_key or item.address
+        self._send_report(("online", str(title.id), progress_key), "/api/online/history", {
+            "work_id": str(title.id),
+            "name": title.name,
+            "poster": title.poster,
+            "line_id": self.online_line.id,
+            "episode_label": item.episode or "正片",
+            "progress_key": progress_key,
+            "seconds": max(0.0, seconds),
+            "duration": duration,
+        })
 
     def _ended(self):
         self.buffer_switch_timer.stop()
@@ -1988,32 +2006,19 @@ class DesktopWindow(PlayerWindow):
                 log.exception("library startup failed")
                 QMessageBox.warning(self, APP_NAME, f"片库服务启动失败，详情见 {DATA / 'app.log'}。")
                 return
-        self.next_timer.stop()
-        self.line_speed.cancel()
+        selection = None
+        if self.online_details and self.online_line:
+            selection = {"title_id": self.online_details.title.id, "line_id": self.online_line.id}
         self.hud_timer.stop()
-        self._reset_marquee_state()
-        self.osd_dims = None
         self._set_chrome_visible(True)
-        self._cancel_online_probes()
-        self.buffer_switch_timer.stop()
-        self._save_position()
-        if self.online_player is not None and self.online_player.item is not None:
-            self.online_player.reset()
+        self._reset_playback()
+        self.osd_dims = None
         self.player.release_idle()
         self.loading = False
         self._reset_timeline()
         self.placeholder.setText("")
         self.screen.setCurrentWidget(self.placeholder)
         self.status.setText("等待播放")
-        selection = None
-        if self.online_details and self.online_line:
-            selection = {"title_id": self.online_details.title.id, "line_id": self.online_line.id}
-        self.episode = None
-        self.online_details = None
-        self.online_line = None
-        self.online_source_url = ""
-        self.ad_filter_generation += 1
-        self.ad_filter_summary = ""
         self._cleanup_playback_caches(clear_browser_cache_if_large=False)
         if self.isFullScreen():
             self.showNormal()
@@ -2023,7 +2028,15 @@ class DesktopWindow(PlayerWindow):
             mac_window.set_traffic_lights_visible(self, True)
         self.setWindowTitle(APP_NAME)
         self.view.setFocus()
-        self.page.runJavaScript(f"window.desktopRefresh && desktopRefresh({json.dumps(selection)})")
+        # 进度写完再刷新，「继续观看」才是最新的；片库正忙时不等，写完后补一次
+        if self.reports.flush(0.3):
+            self._refresh_library(selection)
+        else:
+            self.reports.put("refresh", lambda: self.library_stale.emit(selection))
+
+    def _refresh_library(self, selection):
+        if self.view is not None and self.stack.currentIndex() == 0:
+            self.page.runJavaScript(f"window.desktopRefresh && desktopRefresh({json.dumps(selection)})")
 
     def _escape(self):
         if self.isFullScreen():
@@ -2056,6 +2069,7 @@ class DesktopWindow(PlayerWindow):
     def closeEvent(self, event):
         self.next_timer.stop()
         self.line_speed.cancel()
+        self.prepare_timer.stop()
         self.hud_timer.stop()
         self.marquee_detect_timer.stop()
         self._cancel_online_probes()
@@ -2068,6 +2082,7 @@ class DesktopWindow(PlayerWindow):
         if self.downloads is not None:
             self.downloads.shutdown()
         super().closeEvent(event)
+        self.reports.close(5)
         if self.marquee_capture_dir is not None:
             self.marquee_capture_dir.cleanup()
             self.marquee_capture_dir = None

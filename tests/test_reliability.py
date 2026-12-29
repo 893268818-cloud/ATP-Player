@@ -1,0 +1,288 @@
+"""片库忙、片源慢、程序出错时的行为。"""
+import asyncio
+import logging
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from fastapi import HTTPException
+import httpx
+from PySide6.QtCore import QCoreApplication, QProcess
+
+import app_log
+from app_log import without_queries
+from atp_config import ROOT
+from downloads import DownloadJob
+from progress_reports import ProgressReports
+from server.db import Database
+from server.indexer import Indexer
+from server.relay import Relay
+import stream_prober
+
+
+class IndexerFailureTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.folder.cleanup)
+        root = Path(self.folder.name)
+        self.playlist = root / "list.m3u"
+        self.playlist.write_text(
+            "#EXTM3U\n#EXTINF:-1,谷雨 第1集\nhttp://example.invalid/1.mp4\n"
+            "#EXTINF:-1,谷雨 第2集\nhttp://example.invalid/2.mp4\n"
+            "#EXTINF:-1,谷雨 (2020)\nhttp://example.invalid/3.mp4\n", encoding="utf-8")
+        self.db = Database(root / "library.sqlite3")
+        with self.db.connect() as db:
+            self.source = db.execute("INSERT INTO source (kind, path, name) VALUES ('playlist', ?, 'x')",
+                                     (str(self.playlist),)).lastrowid
+        self.indexer = Indexer(self.db)
+        self.addCleanup(self.indexer.pool.shutdown)
+
+    def status(self):
+        with self.db.connect() as db:
+            return tuple(db.execute("SELECT status, message FROM source WHERE id=?", (self.source,)).fetchone())
+
+    def wait_idle(self):
+        deadline = time.monotonic() + 5
+        while self.indexer.running and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(self.indexer.running)
+
+    def test_unexpected_error_is_shown_and_can_be_retried(self):
+        with patch.object(self.indexer, "_merge", side_effect=RuntimeError("boom")), \
+                self.assertLogs("hls.indexer", "ERROR"):
+            self.indexer.schedule(self.source)
+            self.wait_idle()
+        self.assertEqual(self.status()[0], "error")
+        self.indexer.schedule(self.source)
+        self.wait_idle()
+        self.assertEqual(self.status(), ("ready", ""))
+
+    def test_failed_schedule_does_not_block_later_scans(self):
+        with patch.object(self.indexer, "_set_status", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.indexer.schedule(self.source)
+        self.assertFalse(self.indexer.running)
+
+    def test_rescan_keeps_the_same_titles(self):
+        def titles():
+            with self.db.connect() as db:
+                return [tuple(row) for row in db.execute("SELECT id, slug, year FROM title ORDER BY id")]
+        self.indexer.scan(self.source)
+        first = titles()
+        self.indexer.scan(self.source)
+        self.assertTrue(first)
+        self.assertEqual(titles(), first)
+
+    def test_large_library_does_not_hold_the_write_lock_for_long(self):
+        self.playlist.write_text("#EXTM3U\n" + "".join(
+            f"#EXTINF:-1,影片名称{i} ({1980 + i % 40})\nhttp://example.invalid/{i}.mp4\n" for i in range(4000)),
+            encoding="utf-8")
+        self.indexer.scan(self.source)
+        held = []
+        merge = self.indexer._merge
+
+        def timed(*args):
+            started = time.monotonic()
+            merge(*args)
+            held.append(time.monotonic() - started)
+        with patch.object(self.indexer, "_merge", timed):
+            self.indexer.scan(self.source)
+        self.assertLess(held[0], 1.5)
+
+
+class ProgressReportsTest(unittest.TestCase):
+    def test_slow_report_does_not_block_and_only_latest_is_sent(self):
+        reports, sent, release = ProgressReports(), [], threading.Event()
+        started = time.monotonic()
+        reports.put("busy", lambda: (release.wait(5), sent.append("busy")))
+        time.sleep(0.05)
+        for seconds in range(5):
+            reports.put("episode", lambda value=seconds: sent.append(value))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertFalse(reports.flush(0.05))
+        release.set()
+        reports.close(5)
+        self.assertEqual(sent, ["busy", 4])
+
+    def test_failed_report_does_not_stop_later_ones(self):
+        reports, sent = ProgressReports(), []
+        with self.assertLogs("hls.reports", "ERROR"):
+            reports.put("a", lambda: 1 / 0)
+            reports.put("b", lambda: sent.append("b"))
+            self.assertTrue(reports.flush(5))
+        self.assertEqual(sent, ["b"])
+        reports.close(1)
+
+
+class SlowSourceTest(unittest.TestCase):
+    def test_drip_feed_is_given_up_on_time(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def drip(client):
+            with client:
+                try:
+                    client.recv(4096)
+                    client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n#EXTM3U\n")
+                    while not stop.wait(0.05):
+                        client.sendall(b"#")
+                except OSError:
+                    pass
+
+        def accept():
+            while not stop.is_set():
+                try:
+                    client, _ = server.accept()
+                except OSError:
+                    return
+                threading.Thread(target=drip, args=(client,), daemon=True).start()
+
+        threading.Thread(target=accept, daemon=True).start()
+        started = time.monotonic()
+        result = stream_prober.probe_stream(
+            f"http://127.0.0.1:{server.getsockname()[1]}/a.m3u8", deadline=started + 1)
+        self.assertFalse(result.playable)
+        self.assertLess(time.monotonic() - started, 3)
+
+
+class CrashLogTest(unittest.TestCase):
+    def test_uncaught_errors_are_logged_and_large_log_is_kept_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "app.log"
+            path.write_bytes(b"x" * (app_log.LOG_LIMIT + 1))
+            hooks = sys.excepthook, threading.excepthook
+            root = logging.getLogger()
+            handlers, level = root.handlers[:], root.level
+            root.handlers[:] = []
+            try:
+                app_log.setup_logging(Path(folder))
+                try:
+                    raise RuntimeError("界面回调出错")
+                except RuntimeError:
+                    sys.excepthook(*sys.exc_info())
+                thread = threading.Thread(target=lambda: 1 / 0)
+                thread.start()
+                thread.join()
+            finally:
+                for handler in root.handlers:
+                    handler.close()
+                root.handlers[:] = handlers
+                root.setLevel(level)
+                sys.excepthook, threading.excepthook = hooks
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("界面回调出错", text)
+            self.assertIn("ZeroDivisionError", text)
+            self.assertTrue(os.path.getsize(path.with_name("app.log.old")) > app_log.LOG_LIMIT)
+
+
+class DownloadDeliveryTests(unittest.TestCase):
+    """磁力下载有多个文件时，要么整套交付，要么什么都不留下。"""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        self.job = DownloadJob("magnet:?xt=urn:btih:" + "a" * 40, "合集", self.folder, MagicMock(), MagicMock(),
+                               MagicMock(), None)
+        self.job.panel = MagicMock()
+        self.job.temporary = tempfile.TemporaryDirectory(prefix=".atp-", dir=self.folder)
+        self.job.work = Path(self.job.temporary.name)
+        for name in ("a.mkv", "b.mkv"):
+            (self.job.work / name).write_bytes(b"video")
+
+    def finish(self):
+        self.job._finished(0, QProcess.ExitStatus.NormalExit)
+
+    def test_all_files_are_delivered_without_overwriting(self):
+        (self.folder / "合集").mkdir()
+        self.finish()
+        self.assertEqual(self.job.result, self.folder / "合集 (2)")
+        self.assertEqual(sorted(p.name for p in self.job.result.iterdir()), ["a.mkv", "b.mkv"])
+
+    def test_failed_delivery_can_be_retried_and_leaves_nothing_behind(self):
+        real = Path.rename
+
+        def rename(path, target):
+            if path.name == "b.mkv":
+                raise PermissionError("in use")
+            return real(path, target)
+
+        with patch.object(Path, "rename", rename), self.assertLogs("hls.downloads", "WARNING"):
+            self.finish()
+        self.assertIsNone(self.job.result)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class ChildJobTests(unittest.TestCase):
+    def test_child_ends_when_the_parent_is_killed(self):
+        code = ("import subprocess, sys, time; from child_jobs import bind_to_parent; "
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                "print(p.pid, bind_to_parent(p.pid), flush=True); time.sleep(60)")
+        parent = subprocess.Popen([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(parent.stdout.close)
+        pid, bound = parent.stdout.readline().split()
+        self.assertEqual(bound, "True")
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        child = ctypes.c_void_p(kernel.OpenProcess(0x00100001, False, int(pid)))  # SYNCHRONIZE | TERMINATE
+        parent.kill()
+        parent.wait()
+        ended = kernel.WaitForSingleObject(child, 5000) == 0
+        if not ended:
+            kernel.TerminateProcess(child, 1)
+        kernel.CloseHandle(child)
+        self.assertTrue(ended)
+
+
+class RelayTests(unittest.TestCase):
+    def test_broken_playlist_closes_the_source_connection(self):
+        class Broken(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self):
+                yield b"#EXTM3U\n"
+                raise httpx.ReadError("reset")
+
+            async def aclose(self):
+                self.closed = True
+
+        stream = Broken()
+
+        async def check():
+            with tempfile.TemporaryDirectory() as folder:
+                relay = Relay(Path(folder))
+                await relay.client.aclose()
+                relay.client = httpx.AsyncClient(transport=httpx.MockTransport(
+                    lambda request: httpx.Response(200, stream=stream)))
+                try:
+                    with self.assertRaises(HTTPException) as caught:
+                        await relay.fetch("https://example.invalid/a.m3u8")
+                    self.assertEqual(caught.exception.status_code, 502)
+                finally:
+                    await relay.client.aclose()
+
+        asyncio.run(check())
+        self.assertTrue(stream.closed)
+
+
+class LogPrivacyTests(unittest.TestCase):
+    def test_addresses_lose_their_signatures(self):
+        text = without_queries("打开 https://me:pw@cdn.example/a.m3u8?token=secret 失败；magnet:?xt=urn:btih:abc")
+        self.assertEqual(text, "打开 https://cdn.example/a.m3u8 失败；magnet:…")
+
+
+if __name__ == "__main__":
+    unittest.main()

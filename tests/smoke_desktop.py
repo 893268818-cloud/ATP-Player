@@ -194,7 +194,7 @@ def smoke_catalog(window):
     film = OnlineTitle("1700", "Catalog fixture", rating=8.7)
     choices = {"genre": (("剧情", "剧情"),), "region": (("美国", "美国"),), "year": (("2020", "2020"),)}
 
-    def catalog(category, genre, region, year, page):
+    def catalog(category, genre, region, year, page, order="3"):
         assert category == "movies"
         return CatalogPage((film,), choices, page > 1, page == 1)
 
@@ -216,7 +216,7 @@ def smoke_catalog(window):
         click(window, '.search-pages a[href$="page=2"]')
         wait_for(window, lambda: evaluate(window, "document.querySelector('.search-pages span')?.textContent === '第 2 页'"),
                  "Advance the filtered catalog page")
-        lookup.assert_called_with("movies", "剧情", "美国", "2020", 2)
+        lookup.assert_called_with("movies", "剧情", "美国", "2020", 2, order="3")
         click(window, ".browse-grid .recommendation-card")
         click(window, ".online-back")
         wait_for(window, lambda: evaluate(window, """
@@ -308,9 +308,9 @@ def smoke_online(window, address):
         wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-preview')"), "Online search preview")
         assert "A fixture synopsis" in evaluate(window, "document.querySelector('.online-preview').innerText")
         window.page.runJavaScript("search.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));")
-        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-credits')"), "Online title details")
+        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.cinema-credits-inline')"), "Online title details")
         assert evaluate(window, "location.hash.startsWith('#/online/124?')")
-        assert "Fixture Director" in evaluate(window, "document.querySelector('.online-credits').innerText")
+        assert "Fixture Director" in evaluate(window, "document.querySelector('.cinema-credits-inline').innerText")
         assert "0:09" in evaluate(window, "document.querySelector('.online-title .ep:nth-child(2)').innerText")
         click(window, ".online-back")
         click(window, '.online-results a[href^="#/online/124?"]')
@@ -352,7 +352,7 @@ def smoke_online(window, address):
         wait_for(window, lambda: evaluate(window, "document.querySelector('.online-line-select')?.value === 'backup'"),
                  "Returning from playback retains the selected line")
         window.page.runJavaScript("location.hash = '#/'")
-        click(window, '.home-watching a[href^="#/online/124?"]')
+        click(window, '.home-continue a[href^="#/online/124?"]')
         wait_for(window, lambda: window.url == address + "?episode=1&line=Backup" and window.playable
                  and window.position > 0.25, "Continue the exact online episode from the homepage")
         window.show_library()
@@ -385,8 +385,8 @@ def smoke_discovery(window):
         assert evaluate(window, "document.querySelectorAll('.recommendation-card').length") == 6
         click(window, '[data-nav="anime"]')
         click(window, ".browse-anime .recommendation-card")
-        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-detail-card')"), "Recommended title details")
-        assert evaluate(window, "document.querySelector('.online-detail-card h1').textContent") == anime.name
+        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-cinema-hero:not(.is-skeleton)')"), "Recommended title details")
+        assert evaluate(window, "document.querySelector('.online-cinema-hero:not(.is-skeleton) h1').textContent") == anime.name
         assert evaluate(window, "document.querySelector('.online-unavailable a').href") == f"{BASE_URL}detail/{anime.id}.html"
         assert evaluate(window, "!document.querySelector('.online-episodes')")
         click(window, ".online-back")

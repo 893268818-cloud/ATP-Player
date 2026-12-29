@@ -1041,6 +1041,14 @@ async function renderHomeLibrary(continueSlot, favoritesSlot, librarySlot) {
     recent.load(),
   ]);
   if (!librarySlot.isConnected) return;
+  if (!data) {
+    continueSlot.replaceChildren(h("div", { class: "empty", role: "status" }, "继续观看和片库暂时没有加载出来",
+      h("div", {}, h("button", { type: "button", class: "ghost",
+        onclick: () => renderHomeLibrary(continueSlot, favoritesSlot, librarySlot) }, "重试"))));
+    favoritesSlot.replaceChildren();
+    librarySlot.replaceChildren();
+    return;
+  }
   const localResume = (data?.online_continue || []).map((c) => ({
     ...c, kind: "online", work_id: String(c.title_id),
   }));
@@ -1055,7 +1063,7 @@ async function renderHomeLibrary(continueSlot, favoritesSlot, librarySlot) {
     bindHScrollFade(cwRail, cwWrap);
     continueSlot.replaceChildren(
       h("section", { class: "row" },
-        h("h2", {}, "继续观看", h("a", { href: "#/history" }, h("span", {}, "全部记录"), strokeIcon(ICON_CHEVRON_RIGHT, "ui-icon chevron-inline"))),
+        h("h2", {}, "继续观看", h("a", { href: "#/history", class: "history-link" }, h("span", {}, "全部记录"), strokeIcon(ICON_CHEVRON_RIGHT, "ui-icon chevron-inline"))),
         cwWrap));
   } else {
     continueSlot.replaceChildren();
