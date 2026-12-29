@@ -1,6 +1,6 @@
 # ATP 桌面程序
 
-双击 `ATP.exe` 启动。单文件版已内置 Python、Qt WebEngine 和 mpv。放在原项目目录运行会沿用现有的 `data` 目录，单独复制到其他目录运行时会把数据保存在 `%LOCALAPPDATA%\ATP`。
+双击 `ATP.exe` 启动。单文件版已内置 Python、Qt WebEngine 和 mpv。数据保存在程序旁边的 `data` 目录，下载的影片默认保存在旁边的 `下载` 目录。`%LOCALAPPDATA%\ATP` 里已有旧版本的记录时继续用那里；程序所在的文件夹写不进去时，数据也存在那里，影片存到用户的 `Downloads\ATP`。
 
 macOS 使用 `ATP.app`。Mac 构建、播放和下载组件见[项目首页](../README.md#macos)。
 

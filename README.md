@@ -66,7 +66,7 @@ brew install aria2 ffmpeg
 > 发布镜像内的 App 使用临时签名，未提交 Apple 公证，首次打开如提示受限，可在「系统设置 → 隐私与安全性」中允许打开。
 
 - **TMDB 影院增强（可选）**：在 `~/Library/Application Support/ATP/settings.json` 中写入 `{"tmdb_api_key": "你的 TMDB v3 Key"}`（或设置环境变量 `ATP_TMDB_API_KEY`），即可启用首页与详情页 16:9 高清背景、透明 ClearLogo、分集 16:9 剧照与演职员头像墙；不配置也可正常使用全部基础功能。
-- **离线下载**：点击顶栏「下载」可粘贴链接，或在详情/播放页下载当前剧集。HTTP/HTTPS 直链与磁力链接由 aria2 下载，HLS 分段视频由 FFmpeg 封装为 MKV，默认保存至 `~/Downloads/ATP`。
+- **离线下载**：点击顶栏「下载」可粘贴链接，或在详情/播放页下载当前剧集。HTTP/HTTPS 直链与磁力链接由 aria2 下载，HLS 分段视频由 FFmpeg 封装为 MKV，默认保存至 `~/Downloads/ATP`（Windows 上是程序旁边的 `下载` 文件夹）。
 - **智能选线与去广告**：播放栏默认开启「自动选线」与「去广告」（支持自动过滤插播广告及顶部黑边跑马灯 GPU 遮罩/裁黑边）；窗口与全屏模式下静置 2.5 秒自动隐藏上下控制栏。
 
 ### macOS 从源码重建

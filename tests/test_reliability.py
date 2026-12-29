@@ -18,6 +18,7 @@ import httpx
 from PySide6.QtCore import QCoreApplication, QProcess
 
 import app_log
+import atp_config
 from app_log import without_queries
 from atp_config import ROOT
 from downloads import DownloadJob
@@ -183,6 +184,47 @@ class CrashLogTest(unittest.TestCase):
             self.assertIn("界面回调出错", text)
             self.assertIn("ZeroDivisionError", text)
             self.assertTrue(os.path.getsize(path.with_name("app.log.old")) > app_log.LOG_LIMIT)
+
+
+@unittest.skipUnless(sys.platform == "win32", "只有 Windows 默认存在程序旁边")
+class StorageLocationTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.program = Path(scratch.name).resolve() / "程序"
+        self.program.mkdir()
+        self.local = Path(scratch.name) / "local"
+        environment = {name: value for name, value in os.environ.items() if name != "ATP_DATA_DIR"}
+        for patcher in (
+            patch.dict(os.environ, {**environment, "LOCALAPPDATA": str(self.local)}, clear=True),
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "executable", str(self.program / "ATP.exe")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_new_copy_keeps_everything_beside_the_program(self):
+        self.assertEqual(atp_config.data_directory(), self.program / "data")
+        self.assertEqual(atp_config.download_directory(), self.program / "下载")
+        self.assertEqual(list(self.program.iterdir()), [])
+
+    def test_old_records_stay_in_use(self):
+        old = self.local / "ATP"
+        old.mkdir(parents=True)
+        (old / "progress.sqlite3").touch()
+        self.assertEqual(atp_config.data_directory(), old)
+        (self.program / "data").mkdir()
+        self.assertEqual(atp_config.data_directory(), self.program / "data")
+
+    def test_read_only_program_folder_falls_back(self):
+        with patch.object(Path, "touch", side_effect=PermissionError):
+            self.assertEqual(atp_config.data_directory(), self.local / "ATP")
+            self.assertEqual(atp_config.download_directory(), Path.home() / "Downloads" / "ATP")
+
+    def test_running_from_source_uses_the_repository(self):
+        with patch.object(sys, "frozen", False):
+            self.assertEqual(atp_config.data_directory(), ROOT / "data")
+            self.assertEqual(atp_config.download_directory(), ROOT / "下载")
 
 
 class DesktopLogicTests(unittest.TestCase):

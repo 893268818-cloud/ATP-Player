@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_log import without_queries
-from atp_config import find_tool
+from atp_config import download_directory, find_tool
 from child_jobs import bind_to_parent
 from qt_glass import install_glass_button
 
@@ -282,7 +282,7 @@ class DownloadsDialog(QDialog):
         self.resize(720, 420)
         self.setMinimumSize(620, 390)
         self.jobs = []
-        self.directory = Path.home() / "Downloads" / "ATP"
+        self.directory = download_directory()
         self.title = ""
         self.url = QLineEdit()
         self.url.setAccessibleName("下载链接")
