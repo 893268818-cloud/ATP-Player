@@ -11,9 +11,12 @@ os.environ["HLS_DATA_DIR"] = str(Path(TEMP.name) / "data")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from keke_online import BASE_URL, OnlineCatalogError, OnlineTitle, PublicPage  # noqa: E402
-from resume_store import ResumeStore  # noqa: E402
+from keke_online import BASE_URL, OnlineCatalogError, OnlineDetails, OnlineLine, OnlineTitle, PublicPage, RecommendationShelf  # noqa: E402
+from media_catalog import MediaItem  # noqa: E402
+from resume_store import OnlineResume, ResumeStore  # noqa: E402
 from server.main import app  # noqa: E402
+from server.db import MIGRATIONS, Database  # noqa: E402
+from server.indexer import sync_favorites  # noqa: E402
 from server.providers import episode_numbers, split_year  # noqa: E402
 from server.search import split_episode_hint  # noqa: E402
 
@@ -150,6 +153,36 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(data["online_error"], "Fixture offline")
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["items"][0]["name"], "谷雨")
+
+    def test_recommendations_remain_available_after_provider_failure(self):
+        path = "/api/online/recommendations/anime"
+        shelf = RecommendationShelf("推荐", "anime", (OnlineTitle("42", "测试动画"),))
+        with patch("server.main.recommendations", return_value=(shelf,)):
+            live = self.client.get(path).json()
+        self.assertEqual(self.client.get(path, params={"cached": True}).json(), live)
+        with patch("server.main.recommendations", side_effect=OnlineCatalogError("片源离线")):
+            self.assertEqual(self.client.get(path, params={"with_status": True}).json(),
+                             {"shelves": live, "error": "片源离线"})
+
+    def test_online_home_resume_recovers_episode_and_uses_next_after_completion(self):
+        title = OnlineTitle("900", "在线复看测试")
+        episodes = tuple(MediaItem(title.name, f"第{i}集", f"https://example.com/{i}", "", "online-episode",
+                                   f"online:900:episode:{i}") for i in (1, 2))
+        details = OnlineDetails(title, (OnlineLine("partial", "Partial", episodes[1:]),
+                                        OnlineLine("backup", "Backup", episodes)))
+        store = app.state.services.desktop_progress
+        history = OnlineResume(title.id, title.name, "", "missing", episodes[0].progress_key, "第1集", 60)
+        store.save_online(history, 12)
+        card = self.client.get("/api/home").json()["online_continue"][0]
+        self.assertEqual((card["title_id"], card["seconds"]), ("900", 12))
+        options = {"name": title.name, "resume": True, "playback": True}
+        with patch("server.main.online_details", return_value=details):
+            result = self.client.get("/api/online/titles/900", params=options).json()
+            self.assertEqual((result["line_id"], result["resume_index"], result["positions"][0]), ("backup", 0, 12))
+            store.save_online(history, 0, finished=True)
+            result = self.client.get("/api/online/titles/900", params=options).json()
+            self.assertEqual((result["line_id"], result["resume_index"]), ("backup", 1))
+            self.assertTrue(self.client.get("/api/home").json()["online_continue"][0]["finished"])
 
     def test_online_catalog_uses_combined_filters_and_source_ratings(self):
         page = PublicPage()
@@ -313,6 +346,127 @@ class ServerTest(unittest.TestCase):
 
         self.assertEqual(self.client.delete("/api/online/history/309").status_code, 204)
         self.assertFalse(any(x.get("work_id") == "309" for x in self.client.get("/api/history").json()["items"]))
+
+    def test_removing_online_history_also_clears_home_resume(self):
+        store = app.state.services.desktop_progress
+        key = "online:411:episode:1"
+
+        def play():
+            store.save_online(OnlineResume("411", "续播剧", "", "1-1", key, "第1集", 2400.0), 600)
+            self.client.put("/api/online/history", json={
+                "work_id": "411", "name": "续播剧", "line_id": "1-1", "episode_label": "第1集",
+                "progress_key": key, "seconds": 600.0, "duration": 2400.0})
+
+        def resumes():
+            return [x for x in self.client.get("/api/home").json()["online_continue"] if x["title_id"] == "411"]
+
+        play()
+        self.assertEqual(resumes()[0]["seconds"], 600)
+        self.client.put("/api/online/episodes/watched", json={"work_id": "411", "progress_key": key, "watched": True})
+        self.assertEqual((resumes()[0]["finished"], resumes()[0]["seconds"]), (1, 0))
+        self.client.put("/api/online/episodes/watched", json={"work_id": "411", "progress_key": key, "watched": False})
+        self.assertEqual(resumes()[0]["finished"], 0)
+        self.client.delete("/api/online/history/411")
+        self.assertEqual(resumes(), [])
+        play()
+        self.client.delete("/api/history")
+        self.assertEqual(self.client.get("/api/home").json()["online_continue"], [])
+        self.assertEqual(store.position(key), 0)
+
+    def _add(self, name, files):
+        root = Path(TEMP.name) / name
+        for file in files:
+            path = root / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"0")
+        source_id = self.client.post("/api/sources", json={"path": str(root)}).json()["id"]
+        self.wait_idle()
+        self.addCleanup(self.client.delete, f"/api/sources/{source_id}")
+        return source_id
+
+    def _titles(self, name):
+        items = self.client.get("/api/search", params={"size": 50}).json()["items"]
+        return [item for item in items if item["name"] == name]
+
+    def test_local_favorite_follows_its_title_when_ids_are_reused(self):
+        first = self._add("fav-a", ["收藏片/收藏片.mp4"])
+        title = self._titles("收藏片")[0]
+        self.client.put("/api/favorites", json={"kind": "local", "title_id": title["id"], "name": "收藏片"})
+        self.addCleanup(self.client.delete, "/api/favorites")
+        self.client.delete(f"/api/sources/{first}")
+        self._add("fav-b", [f"新片{i}/新片{i}.mp4" for i in range(4)])
+        self.assertEqual(self.client.get("/api/favorites").json()["items"], [])
+        self.assertFalse(any(self.client.get(f"/api/titles/{t['id']}").json()["favorited"]
+                             for i in range(4) for t in self._titles(f"新片{i}")))
+        self._add("fav-a", [])  # 重新加入后恢复
+        self.assertEqual([x["name"] for x in self.client.get("/api/favorites").json()["items"]], ["收藏片"])
+
+    def test_favorites_are_migrated_from_previous_version(self):
+        path = Path(TEMP.name) / "old.sqlite3"
+        with patch("server.db.MIGRATIONS", MIGRATIONS[:5]):
+            old = Database(path)
+        with old.connect() as db:
+            for title_id, name in ((1, "甲"), (2, "乙")):
+                db.execute("INSERT INTO title (id, slug, name, added_at, updated_at) VALUES (?, ?, ?, 0, 0)",
+                           (title_id, name, name))
+            # 第二条已经被错误地指向了“甲”
+            for key, title_id, name in (("local:2", 2, "乙"), ("local:1", 1, "丙")):
+                db.execute("INSERT INTO favorite (fav_key, kind, title_id, name, created_at) VALUES (?, 'local', ?, ?, 0)",
+                           (key, title_id, name))
+        with Database(path).connect() as db:
+            sync_favorites(db)
+            rows = {r["name"]: (r["fav_key"], r["title_id"]) for r in db.execute("SELECT * FROM favorite")}
+        self.assertEqual(rows, {"乙": ("local:2", 2), "丙": ("local-missing:丙", None)})
+
+    def test_same_name_different_year_and_loose_posters(self):
+        source = self._add("years", ["Dune (1984)/Dune.mkv", "Dune (2021)/Dune.mkv",
+                                     "Blade Runner 2049/Blade Runner 2049.mkv", "AAA.mp4", "AAA.jpg", "BBB.mp4"])
+        self.assertEqual(sorted(t["year"] for t in self._titles("Dune")), [1984, 2021])
+        self.assertIsNone(self._titles("Blade Runner 2049")[0]["year"])
+        ids = {t["id"] for t in self._titles("Dune")}
+        self.client.post(f"/api/sources/{source}/scan")
+        self.wait_idle()
+        self.assertEqual({t["id"] for t in self._titles("Dune")}, ids)
+        with app.state.services.db.connect() as db:
+            posters = dict(db.execute("SELECT name, poster FROM title WHERE name IN ('AAA', 'BBB')").fetchall())
+        self.assertTrue(posters["AAA"].endswith("AAA.jpg"))
+        self.assertEqual(posters["BBB"], "")
+
+    def test_split_year_keeps_numbers_that_belong_to_the_name(self):
+        self.assertEqual(split_year("Blade Runner 2049"), ("Blade Runner 2049", None))
+        self.assertEqual(split_year("Wonder Woman 1984", 2020), ("Wonder Woman 1984", None))
+        self.assertEqual(split_year("Wonder Woman 1984 (2020)"), ("Wonder Woman 1984", 2020))
+        self.assertEqual(split_year("Movie.2020"), ("Movie", 2020))
+
+    def test_numbered_files_and_next_episode_across_sources(self):
+        files = [f"数字剧/{n}.mp4" for n in ("01", "02", "10")]
+        self._add("num-a", [*files, "300/300.mkv"])
+        self._add("num-b", files)
+        title = self._titles("数字剧")[0]
+        self.assertEqual(title["kind"], "series")
+        self.assertEqual(self._titles("300")[0]["kind"], "movie")
+        episodes = self.client.get(f"/api/titles/{title['id']}").json()["episodes"]
+        self.assertEqual([e["label"] for e in episodes], ["第1集", "第1集", "第2集", "第2集", "第10集", "第10集"])
+        for source in ("num-a", "num-b"):
+            current = next(e["id"] for e in episodes if e["source"] == source)
+            played = []
+            while current:
+                info = self.client.get(f"/api/episodes/{current}").json()
+                self.assertIn(source, info["address"])
+                played.append(info["label"])
+                current = info["next"]
+            self.assertEqual(played, ["第1集", "第2集", "第10集"])
+
+    def test_tmdb_key_setting_is_saved_without_exposing_it(self):
+        settings = app.state.services.data_dir / "settings.json"
+        settings.write_text('{"other": 1}', encoding="utf-8")
+        self.addCleanup(settings.unlink)
+        with patch.dict(os.environ, {"ATP_TMDB_API_KEY": ""}, clear=False):
+            self.assertEqual(self.client.get("/api/settings/tmdb").json(), {"configured": False})
+            self.assertEqual(self.client.put("/api/settings/tmdb", json={"key": "bad"}).status_code, 422)
+            self.assertEqual(self.client.put("/api/settings/tmdb", json={"key": "0" * 32}).json(), {"configured": True})
+            self.assertEqual(self.client.put("/api/settings/tmdb", json={"key": ""}).json(), {"configured": False})
+        self.assertEqual(settings.read_text(encoding="utf-8").split(), ["{", '"other":', "1", "}"])
 
     def test_favorites_online_and_local_crud(self):
         from keke_online import OnlineDetails, OnlineLine, OnlineTitle

@@ -1,30 +1,23 @@
+"""播放窗口的公共部分：画面、进度条、续播；desktop.py 在此之上加片库和播放增强。"""
 import math
 import sqlite3
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
-    QStyleOptionSlider, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizePolicy, QSlider,
+    QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
-from atp_config import APP_NAME, DATA, ROOT, create_application
-from library_panel import LibraryPanel
-from media_catalog import MediaCatalog, MediaItem
+from atp_config import APP_NAME, DATA, ROOT
+from media_catalog import MediaItem
 from mpv_player import MpvPlayer
 from qt_glass import install_glass_button, install_glass_panel
 from resume_store import ResumeStore
 
 
-PROJECT_MPV = ROOT / "runtime" / "mpv" / "mpv.exe"
-DEFAULT_MPV = (
-    PROJECT_MPV if PROJECT_MPV.is_file()
-    else ROOT.parent.parent / "tools" / "mpv-20261204" / "mpv.exe"
-)
+DEFAULT_MPV = ROOT / "runtime" / "mpv" / "mpv.exe"
 DATABASE = DATA / "progress.sqlite3"
 SLIDER_STEPS = 10_000
 
@@ -144,7 +137,6 @@ class PlayerWindow(QMainWindow):
     def __init__(self, store: ResumeStore, executable: Path = DEFAULT_MPV):
         super().__init__()
         self.store = store
-        self.catalog = MediaCatalog(store.database)
         self.player = MpvPlayer(executable, self)
         self.url = ""
         self.resume_key = ""
@@ -183,39 +175,13 @@ class PlayerWindow(QMainWindow):
     def _build_ui(self):
         main = QWidget()
         main.setObjectName("main")
-        self.main_widget = main
         layout = QVBoxLayout(main)
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(12)
         self.main_layout = layout
 
-        self.heading = QLabel(APP_NAME)
-        self.heading.setObjectName("heading")
-        layout.addWidget(self.heading)
-
-        self.library = LibraryPanel(self.catalog, self)
-        self.library.play_requested.connect(self.open_library_item)
-        layout.addWidget(self.library)
-
-        self.address_bar = QWidget()
-        address_row = QHBoxLayout(self.address_bar)
-        address_row.setContentsMargins(0, 0, 0, 0)
-        address_row.setSpacing(10)
-        self.address = QLineEdit()
-        self.address.setAccessibleName("播放地址")
-        self.address.setPlaceholderText("粘贴 .m3u8 地址")
-        self.address.returnPressed.connect(self.open_address)
-        address_row.addWidget(self.address, 1)
-        self.open_button = QPushButton("播放")
-        self.open_button.setObjectName("play")
-        self.open_button.setMinimumWidth(86)
-        install_glass_button(self.open_button, variant="primary", radius=13.0)
-        self.open_button.clicked.connect(self.open_address)
-        address_row.addWidget(self.open_button)
-        layout.addWidget(self.address_bar)
-
         self.screen = QStackedWidget()
-        self.placeholder = QLabel("搜索片名或粘贴播放地址")
+        self.placeholder = QLabel("")
         self.placeholder.setObjectName("placeholder")
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screen.addWidget(self.placeholder)
@@ -240,7 +206,6 @@ class PlayerWindow(QMainWindow):
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(16, 11, 16, 11)
         controls_layout.setSpacing(8)
-        self.controls_layout = controls_layout
 
         progress_row = QHBoxLayout()
         progress_row.setSpacing(14)
@@ -277,32 +242,11 @@ class PlayerWindow(QMainWindow):
         controls_layout.addLayout(footer)
         layout.addWidget(controls)
         self.setCentralWidget(main)
-        self.library.query.setFocus()
-
-    def open_address(self):
-        url = self.address.text().strip()
-        try:
-            parsed = urlsplit(url)
-            valid = parsed.scheme in {"http", "https"} and parsed.hostname and not any(c.isspace() for c in url)
-        except ValueError:
-            valid = False
-        if not valid:
-            self.status.setText("请输入完整的 HTTP 或 HTTPS 播放地址。")
-            return
-
-        self._play(url)
 
     def open_library_item(self, item: MediaItem):
-        if item.kind != "online-episode":
-            self._play(item.address, item.label)
-            return
-
         if self.online_player is None:
-            try:
-                from online_playback import OnlinePlayback
-            except ImportError:
-                self.status.setText("当前 PySide6 环境缺少 Qt WebEngine，无法打开在线剧集。")
-                return
+            from online_playback import OnlinePlayback
+
             self.online_player = OnlinePlayback(self)
             self.online_player.ready.connect(self._online_ready)
             self.online_player.failed.connect(self._online_failed)
@@ -362,7 +306,6 @@ class PlayerWindow(QMainWindow):
     def _loaded(self):
         self.loading = False
         self.playable = True
-        self.open_button.setEnabled(True)
         self.pause_button.setEnabled(True)
         self._capture_position()
         self._update_progress()
@@ -450,10 +393,13 @@ class PlayerWindow(QMainWindow):
         if self.checkpoint is None or self.checkpoint == self.saved_checkpoint:
             return
         try:
-            self.store.save(self.resume_key, self.checkpoint)
+            self._write_position(self.checkpoint)
             self.saved_checkpoint = self.checkpoint
         except sqlite3.Error:
             self.status.setText("续播进度暂时无法保存。")
+
+    def _write_position(self, seconds: float):
+        self.store.save(self.resume_key, seconds)
 
     def _ended(self):
         if not self.playable:
@@ -470,37 +416,14 @@ class PlayerWindow(QMainWindow):
         self._save_position()
         self.loading = False
         self._reset_timeline()
-        self.open_button.setEnabled(True)
         self.placeholder.setText("播放未能开始")
         self.screen.setCurrentWidget(self.placeholder)
         self.status.setText(message)
 
     def closeEvent(self, event):
         self.save_timer.stop()
-        self.library.stop()
         if self.online_player is not None:
             self.online_player.close()
         self._save_position()
         self.player.close()
         super().closeEvent(event)
-
-
-def main():
-    application = create_application()
-    if sys.platform == "win32":
-        application.setFont(QFont("Microsoft YaHei UI", 10))
-    application.setStyleSheet(STYLE)
-    try:
-        window = PlayerWindow(ResumeStore(DATABASE))
-    except (OSError, sqlite3.Error):
-        QMessageBox.critical(None, APP_NAME, "无法创建本地续播记录，请检查数据目录的写入权限。")
-        return 1
-    window.show()
-    result = application.exec()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    return result
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-

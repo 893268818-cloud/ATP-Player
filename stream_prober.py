@@ -30,6 +30,8 @@ PLAYLIST_LIMIT = 4_000_000
 PROBE_SAMPLE_BYTES = 65_536
 DEFAULT_TIMEOUT = 3.5
 SEGMENT_TIMEOUT = 2.5
+TOTAL_TIMEOUT = 12.0  # 整个准备过程最多用这么久；单次读取的超时拦不住每秒只吐一个字节的源
+READ_CHUNK = 65_536
 
 _RESOLUTION_RE = re.compile(r"RESOLUTION=(\d+)x(\d+)", re.I)
 _BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)", re.I)
@@ -428,14 +430,36 @@ def parse_video_resolution(chunk: bytes) -> tuple[int, int, str]:
 
 # ---------- 轻量并发网络探测与综合优选打分 ----------
 
-def _open_stream(url: str, timeout: float):
+def _remaining(timeout: float, deadline: float | None) -> float:
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("片源响应太慢")
+    return min(timeout, left)
+
+
+def read_limited(response, limit: int, deadline: float | None = None) -> bytes:
+    """最多读 limit 字节，超过 deadline 就放弃。"""
+    chunks, size = [], 0
+    while size < limit:
+        _remaining(0, deadline)
+        chunk = response.read1(min(READ_CHUNK, limit - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
+def _open_stream(url: str, timeout: float, deadline: float | None = None):
     safe = sanitize_url(url)
     openers = [build_opener(), build_opener(ProxyHandler({}))]
     last_exc: Exception | None = None
     for idx, opener in enumerate(openers):
         req = Request(safe, headers={"User-Agent": USER_AGENT})
         try:
-            return opener.open(req, timeout=timeout)
+            return opener.open(req, timeout=_remaining(timeout, deadline))
         except HTTPError:
             raise
         except (OSError, HTTPException, ssl.SSLError) as exc:
@@ -469,15 +493,29 @@ def _is_dummy_master_tag(variant: QualityVariant, total_variants: int) -> bool:
     return total_variants == 1 and variant.width == 1080 and variant.height == 608 and variant.bandwidth == 800_000
 
 
+def failed_probe(url: str, error: str, started: float | None = None) -> StreamProbeResult:
+    log.info("片源探测失败 (%s): %s", urlsplit(url).netloc, error)
+    return StreamProbeResult(
+        source_url=url, play_url=url, media_url=url, media_text=None,
+        variants=(), width=0, height=0, codec="", quality_tier=0, quality_label="",
+        ttfb_ms=0.0, speed_kbps=0.0, playlist_ms=0.0,
+        total_ms=round((time.monotonic() - started) * 1000.0, 1) if started is not None else 0.0,
+        playable=False, error=error,
+    )
+
+
 def probe_stream(
     url: str,
     *,
     timeout: float = DEFAULT_TIMEOUT,
     segment_timeout: float = SEGMENT_TIMEOUT,
     sample_bytes: int = PROBE_SAMPLE_BYTES,
+    deadline: float | None = None,
 ) -> StreamProbeResult:
     """探测单条播放地址的可用性、清晰度档位、真实分辨率与下载速度。"""
     started = time.monotonic()
+    if deadline is None:
+        deadline = started + TOTAL_TIMEOUT
     safe = sanitize_url(url)
     parsed = urlsplit(safe)
     is_hls = ".m3u8" in parsed.path.lower() or "m3u8" in parsed.query.lower()
@@ -485,12 +523,11 @@ def probe_stream(
     if not is_hls:
         # 直链 MP4/MKV 等：仅拉前 sample_bytes 测首字节与速度
         try:
-            with _open_stream(safe, timeout=segment_timeout) as resp:
+            with _open_stream(safe, timeout=segment_timeout, deadline=deadline) as resp:
                 ttfb_ms = (time.monotonic() - started) * 1000.0
                 final_url = sanitize_url(resp.geturl())
-                chunk = resp.read(sample_bytes)
+                chunk = read_limited(resp, sample_bytes, deadline)
             total_ms = (time.monotonic() - started) * 1000.0
-            dl_s = max(0.001, (total_ms - ttfb_ms) / 1000.0)
             speed_kbps = (len(chunk) / 1024.0) / max(0.005, total_ms / 1000.0) if chunk else 0.0
             return StreamProbeResult(
                 source_url=safe, play_url=final_url, media_url=final_url, media_text=None,
@@ -500,18 +537,12 @@ def probe_stream(
                 playable=bool(chunk),
             )
         except Exception as exc:
-            return StreamProbeResult(
-                source_url=safe, play_url=safe, media_url=safe, media_text=None,
-                variants=(), width=0, height=0, codec="", quality_tier=0, quality_label="",
-                ttfb_ms=0.0, speed_kbps=0.0, playlist_ms=0.0,
-                total_ms=round((time.monotonic() - started) * 1000.0, 1),
-                playable=False, error=str(exc),
-            )
+            return failed_probe(safe, str(exc), started)
 
     try:
         t_pl = time.monotonic()
-        with _open_stream(safe, timeout=timeout) as resp:
-            raw = resp.read(PLAYLIST_LIMIT + 1)
+        with _open_stream(safe, timeout=timeout, deadline=deadline) as resp:
+            raw = read_limited(resp, PLAYLIST_LIMIT + 1, deadline)
             final_url = sanitize_url(resp.geturl())
         if len(raw) > PLAYLIST_LIMIT:
             raise ValueError("播放清单体积超出上限")
@@ -525,8 +556,8 @@ def probe_stream(
         selected_variant: QualityVariant | None = None
         if variants:
             selected_variant = variants[0]
-            with _open_stream(selected_variant.url, timeout=timeout) as resp:
-                sub_raw = resp.read(PLAYLIST_LIMIT + 1)
+            with _open_stream(selected_variant.url, timeout=timeout, deadline=deadline) as resp:
+                sub_raw = read_limited(resp, PLAYLIST_LIMIT + 1, deadline)
                 media_url = sanitize_url(resp.geturl())
             if len(sub_raw) > PLAYLIST_LIMIT:
                 raise ValueError("子播放清单体积超出上限")
@@ -540,9 +571,9 @@ def probe_stream(
             raise ValueError("播放清单里没有可播放视频切片")
 
         t_seg = time.monotonic()
-        with _open_stream(seg_url, timeout=segment_timeout) as resp:
+        with _open_stream(seg_url, timeout=segment_timeout, deadline=deadline) as resp:
             ttfb_ms = (time.monotonic() - t_seg) * 1000.0
-            chunk = resp.read(sample_bytes)
+            chunk = read_limited(resp, sample_bytes, deadline)
         seg_elapsed = max(0.005, time.monotonic() - t_seg)
         if not chunk:
             raise ValueError("首片视频数据为空")
@@ -577,13 +608,7 @@ def probe_stream(
             has_separate_audio=has_separate_audio,
         )
     except Exception as exc:
-        return StreamProbeResult(
-            source_url=safe, play_url=safe, media_url=safe, media_text=None,
-            variants=(), width=0, height=0, codec="", quality_tier=0, quality_label="",
-            ttfb_ms=0.0, speed_kbps=0.0, playlist_ms=0.0,
-            total_ms=round((time.monotonic() - started) * 1000.0, 1),
-            playable=False, error=str(exc),
-        )
+        return failed_probe(safe, str(exc), started)
 
 
 def score_probe(result: StreamProbeResult, *, is_preferred: bool = False) -> tuple[int, int, float, float, int]:

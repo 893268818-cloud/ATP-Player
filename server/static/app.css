@@ -770,6 +770,7 @@ body.cinema-backdrop-active.is-scrolled .topbar {
 .hover-card .body { padding: 12px 14px 14px; }
 .hover-card .preview-title { margin: 0 0 3px; font-size: 16px; font-weight: 700; }
 .hover-card p.preview-copy { margin: 8px 0 11px; color: var(--muted); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hover-card .preview-cast { margin: -4px 0 11px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hover-card .actions { display: flex; gap: 8px; }
 .hover-card .actions .primary, .hover-card .actions .ghost { padding: 7px 14px; }
 
@@ -1310,7 +1311,14 @@ body.cinema-backdrop-active.is-scrolled .topbar {
 .episode-filter:hover { background: var(--btn-bg); border-color: var(--btn-border-hover); }
 .episode-filter:focus { border-color: rgba(245, 184, 87, .45); background: rgba(255, 255, 255, .09); }
 
+.tmdb-hint { margin: 0 0 12px; font-size: 13px; }
+.tmdb-hint a { margin-left: 6px; color: var(--accent); }
+
 /* ---------- 片源 ---------- */
+.tmdb-settings { margin-top: 28px; }
+.tmdb-settings h2 { margin: 0 0 6px; font-size: 17px; }
+.tmdb-settings p { margin: 0; }
+.tmdb-settings .tmdb-key { margin-left: 0; flex: 1; max-width: 420px; height: auto; }
 .sources { max-width: 960px; margin: 0 auto; }
 .sources h1 { font-size: 26px; margin: 0 0 6px; }
 .add-source { display: flex; gap: 10px; margin: 18px 0 8px; }
@@ -1344,3 +1352,16 @@ body.cinema-backdrop-active.is-scrolled .topbar {
   .suggest { width: min(540px, calc(100vw - 44px)); grid-template-columns: minmax(0, 1fr) 220px; }
   .spotlight-stage { min-height: 264px; }
 }
+
+/* Windows 桌面版：CPU 合成时毛玻璃太慢，去掉模糊并提高底色不透明度，保证文字清楚。 */
+html.flat-glass *, html.flat-glass *::before, html.flat-glass *::after {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+/* :where 不增加优先级，原有的悬停样式照常生效。 */
+:where(html.flat-glass) .topbar,
+:where(html.flat-glass) body.cinema-backdrop-active.is-scrolled .topbar { background: rgba(10, 11, 14, .96); }
+:where(html.flat-glass) .suggest, :where(html.flat-glass) .hover-card, :where(html.flat-glass) .toast { background: rgba(20, 22, 27, .97); }
+:where(html.flat-glass) .cw-play-badge span, :where(html.flat-glass) .still-play-badge { background: rgba(20, 22, 27, .72); }
+:where(html.flat-glass) .cw-kind, :where(html.flat-glass) .cw-detail-link,
+:where(html.flat-glass) .history-rem-pill, :where(html.flat-glass) .history-ep-pill,
+:where(html.flat-glass) .history-remove-btn { background: rgba(12, 13, 17, .78); }

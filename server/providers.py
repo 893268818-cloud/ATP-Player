@@ -4,7 +4,8 @@
 """
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Iterator, Protocol
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 EXTINF = re.compile(r'^#EXTINF:\s*(?P<duration>-?[\d.]+)?(?P<attrs>(?:[^",]|"[^"]*")*),(?P<name>.*)$', re.I)
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
 YEAR = re.compile(r"[\(\[（【\s.]((?:19|20)\d{2})[\)\]）】\s.]?$")
+NUMBERED_FILE = re.compile(r"[0-9]{1,3}")
 CHINESE_NUMERALS = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"〇": 0, "两": 2}
 
 
@@ -42,11 +44,16 @@ class Provider(Protocol):
     def entries(self, path: Path) -> Iterator[Entry]: ...
 
 
-def split_year(title: str) -> tuple[str, int | None]:
+def split_year(title: str, known_year: int | None = None) -> tuple[str, int | None]:
+    """拆出片名末尾的年份。没有括号的数字可能属于片名（如 Blade Runner 2049），需要排除。"""
     match = YEAR.search(title)
-    if match and match.start() > 0:
-        return title[: match.start()].strip(" .-_"), int(match[1])
-    return title, None
+    if not match or match.start() == 0:
+        return title, None
+    year = int(match[1])
+    if match[0][0] not in "([（【" and (
+            year > date.today().year + 1 or (known_year is not None and known_year != year)):
+        return title, None
+    return title[: match.start()].strip(" .-_"), year
 
 
 def chinese_number(text: str) -> int | None:
@@ -119,6 +126,7 @@ class FolderProvider:
         if not folder.is_dir():
             raise FileNotFoundError(folder)
         meta_cache: dict[Path, Metadata] = {}
+        numbered_cache: dict[Path, bool] = {}
         for file in sorted(folder.rglob("*")):
             if file.suffix.casefold() not in VIDEO_SUFFIXES or not file.is_file():
                 continue
@@ -127,6 +135,11 @@ class FolderProvider:
             show_dir = parent.parent if season and parent != folder else parent
             fallback = show_dir.name if show_dir != folder else ""
             title, episode = episode_parts(file.stem, fallback)
+            if not episode and NUMBERED_FILE.fullmatch(file.stem):
+                if parent not in numbered_cache:
+                    numbered_cache[parent] = self._is_numbered_series(parent)
+                if numbered_cache[parent]:
+                    title, episode = fallback or folder.name, f"第{int(file.stem)}集"
             if season and episode and not episode.upper().startswith("S"):
                 episode = f"{season} · {episode}"
             if not episode and fallback and show_dir != folder:
@@ -135,9 +148,15 @@ class FolderProvider:
             if show_dir not in meta_cache:
                 meta_cache[show_dir] = self._folder_meta(show_dir, folder)
             meta = meta_cache[show_dir]
-            if not meta.poster:
-                meta.poster = find_image(parent, (file.stem, f"{file.stem}-poster"))
+            if not meta.poster:  # 目录元数据由多个文件共用，单片海报只能写进副本
+                meta = replace(meta, poster=find_image(parent, (file.stem, f"{file.stem}-poster")))
             yield Entry(title, episode, str(file.resolve()), meta)
+
+    @staticmethod
+    def _is_numbered_series(directory: Path) -> bool:
+        """目录里的视频全部以 01、02… 命名（至少两个）时视为一部剧，避免误伤《300》这类片名。"""
+        stems = [f.stem for f in directory.iterdir() if f.suffix.casefold() in VIDEO_SUFFIXES and f.is_file()]
+        return len(stems) >= 2 and all(NUMBERED_FILE.fullmatch(stem) for stem in stems)
 
     @staticmethod
     def _folder_meta(show_dir: Path, root: Path) -> Metadata:

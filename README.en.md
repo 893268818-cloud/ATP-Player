@@ -1,6 +1,6 @@
 # ATP — Open-Source Native Media Player for macOS, Apple TV, Android TV & Windows
 
-[简体中文](README.md) | English · [Project Website](https://893268818-cloud.github.io/ATP-Open/en/) · [Latest Release (v1.5.0)](https://github.com/893268818-cloud/ATP-Open/releases/latest) · [MIT License](LICENSE)
+[简体中文](README.md) | English · [Project Website](https://893268818-cloud.github.io/ATP-Player/en/) · [Latest Release (v1.5.0)](https://github.com/893268818-cloud/ATP-Player/releases/latest) · [MIT License](LICENSE)
 
 **ATP** is a free, open-source cross-platform cinema media player and personal library client built for **macOS (native Swift + bundled `libmpv`)**, **Apple TV (native SwiftUI + MPVKit + SMB/NAS)**, **Android TV / Google TV**, and **Windows**. It combines a borderless panoramic theater UI, TMDB metadata & artwork scraping, local folder and LAN SMB/NAS media libraries, multi-source quality/speed probing, HLS mid-roll ad filtering, hard-coded marquee shielding, favorites, and offline downloads.
 
@@ -50,7 +50,7 @@
 
 ### macOS (Apple Silicon, macOS 14+)
 
-1. Download `ATP-1.5.0-macOS-arm64.dmg` (~35.6 MB) from [Latest Releases](https://github.com/893268818-cloud/ATP-Open/releases/latest) (verify with `SHA256SUMS-v1.5.0.txt`).
+1. Download `ATP-1.5.0-macOS-arm64.dmg` (~35.6 MB) from [Latest Releases](https://github.com/893268818-cloud/ATP-Player/releases/latest) (verify with `SHA256SUMS-v1.5.0.txt`).
 2. Drag `ATP.app` into **Applications** and open it—all `libmpv` libraries are bundled inside, no Homebrew required for playback.
 3. *(Optional)* For offline downloads, install `brew install aria2 ffmpeg`.
 4. *(Optional)* Add `{"tmdb_api_key": "YOUR_TMDB_V3_KEY"}` to `~/Library/Application Support/ATP/settings.json` (or set `ATP_TMDB_API_KEY`) to enable 16:9 HD backdrops, ClearLogos, episode stills, and cast portraits.
@@ -84,7 +84,7 @@ adb install -r androidTV/app/build/outputs/apk/release/app-release.apk
 
 ### Windows, Android Mobile & iPadOS
 
-See [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Open/releases/tag/v1.3.0-windows-mobile) for Windows installer (`ATP-1.3.0-Setup.exe`), Android APK, and iPadOS Xcode project instructions.
+See [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0-windows-mobile) for Windows installer (`ATP-1.3.0-Setup.exe`), Android APK, and iPadOS Xcode project instructions.
 
 ---
 

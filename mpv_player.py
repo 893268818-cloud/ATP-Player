@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -9,6 +10,14 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtNetwork import QLocalSocket
 
+from app_log import without_queries
+from child_jobs import bind_to_parent
+
+log = logging.getLogger("hls.player")
+
+
+DEFAULT_VOLUME = 50
+
 
 class MpvPlayer(QObject):
     property_changed = Signal(str, object)
@@ -16,6 +25,7 @@ class MpvPlayer(QObject):
     ended = Signal()
     failed = Signal(str, bool)
     seek_failed = Signal(str)
+    frame_captured = Signal(bool)
 
     observed_properties = (
         "time-pos", "duration", "seekable", "seeking", "pause", "paused-for-cache",
@@ -25,12 +35,16 @@ class MpvPlayer(QObject):
     def __init__(self, executable: Path, parent=None):
         super().__init__(parent)
         self.executable = executable
+        self.volume = DEFAULT_VOLUME
+        self.muted = False
+        self.speed = 1.0
         self.pipe_name = f"hls-player-{uuid.uuid4().hex}"
         self.surface = None
         self.socket_directory = None
         if sys.platform == "darwin":
             self.socket_directory = tempfile.TemporaryDirectory(prefix="atp-", dir="/tmp")
             self.pipe_name = str(Path(self.socket_directory.name) / "mpv.sock")
+        self.address = ""
         self.pending_load = None
         self.deadline = 0.0
         self.request_id = 0
@@ -45,6 +59,7 @@ class MpvPlayer(QObject):
         self.process = QProcess(self)
         self.process.setStandardOutputFile(QProcess.nullDevice())
         self.process.setStandardErrorFile(QProcess.nullDevice())
+        self.process.started.connect(lambda: bind_to_parent(self.process.processId()))
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
         self.socket = QLocalSocket(self)
@@ -62,6 +77,7 @@ class MpvPlayer(QObject):
         self.selected_entry = None
         self.load_timer.stop()
         self.pending_load = (url, start)
+        self.address = url
         if self.socket.state() == QLocalSocket.LocalSocketState.ConnectedState:
             self._send_load()
             return
@@ -96,7 +112,8 @@ class MpvPlayer(QObject):
                 "--demuxer-max-bytes=24MiB", "--demuxer-max-back-bytes=4MiB",
                 "--demuxer-readahead-secs=15", "--demuxer-donate-buffer=no",
                 "--ytdl=no", "--tls-verify=yes", "--network-timeout=12",
-                "--volume=50", f"--wid={parent_window & 0xffffffff}",
+                f"--volume={self.volume}", f"--mute={'yes' if self.muted else 'no'}",
+                f"--wid={parent_window & 0xffffffff}",
                 f"--input-ipc-server={self.pipe_name}",
             ])
             self.process.start()
@@ -109,13 +126,17 @@ class MpvPlayer(QObject):
         self._send(["set_property", "pause", paused])
 
     def set_volume(self, volume: float):
-        self._send(["set_property", "volume", max(0.0, min(150.0, float(volume)))])
+        value = max(0.0, min(150.0, float(volume)))
+        self.volume = int(value) if value.is_integer() else value
+        self._send(["set_property", "volume", self.volume])
 
     def set_mute(self, muted: bool):
-        self._send(["set_property", "mute", bool(muted)])
+        self.muted = bool(muted)
+        self._send(["set_property", "mute", self.muted])
 
     def set_speed(self, speed: float):
-        self._send(["set_property", "speed", max(0.25, min(4.0, float(speed)))])
+        self.speed = max(0.25, min(4.0, float(speed)))
+        self._send(["set_property", "speed", self.speed])
 
     def set_audio_track(self, track_id):
         self._send(["set_property", "aid", track_id])
@@ -128,6 +149,10 @@ class MpvPlayer(QObject):
 
     def set_osd_overlay(self, payload: dict):
         self._send(payload)
+
+    def capture_frame(self, path: Path):
+        """异步保存不含字幕与遮罩的当前画面，完成后发出 frame_captured。"""
+        self._send(["screenshot-to-file", os.fspath(path), "video"], "capture", asynchronous=True)
 
     def seek(self, position: float):
         self._send(["seek", position, "absolute+exact"], "seek")
@@ -193,6 +218,9 @@ class MpvPlayer(QObject):
 
     def _connected(self):
         self.retry.stop()
+        self.set_volume(self.volume)
+        self.set_mute(self.muted)
+        self.set_speed(self.speed)
         for index, property_name in enumerate(self.observed_properties, 1):
             self._send(["observe_property", index, property_name])
         self._send_load()
@@ -207,13 +235,16 @@ class MpvPlayer(QObject):
         self._send(["loadfile", url, "replace", -1, options], "load")
         self.load_timer.start(20_000)
 
-    def _send(self, command: list | dict, action: str | None = None):
+    def _send(self, command: list | dict, action: str | None = None, *, asynchronous: bool = False):
         if self.socket.state() != QLocalSocket.LocalSocketState.ConnectedState:
             return
         self.request_id += 1
         if action:
             self.requests[self.request_id] = (action, self.load_number)
-        message = json.dumps({"command": command, "request_id": self.request_id})
+        payload = {"command": command, "request_id": self.request_id}
+        if asynchronous:
+            payload["async"] = True
+        message = json.dumps(payload)
         self.socket.write((message + "\n").encode("utf-8"))
 
     def _read_messages(self):
@@ -265,7 +296,7 @@ class MpvPlayer(QObject):
         if reason == "eof":
             self.ended.emit()
         elif reason == "error":
-            self._fail("无法播放这个地址。请检查链接是否有效，或换一个地址重试。", can_switch=True)
+            self._fail("无法播放这个地址。请检查链接是否有效，或换一个地址重试。", can_switch=True, reason=message.get("file_error"))
 
     def _command_reply(self, message: dict):
         request = self.requests.pop(message["request_id"], None)
@@ -282,9 +313,11 @@ class MpvPlayer(QObject):
                 self.selected_entry = entry
                 self._notify_loaded()
             else:
-                self._fail("播放器未能打开这个地址，请重试。", can_switch=True)
+                self._fail("播放器未能打开这个地址，请重试。", can_switch=True, reason=message.get("error"))
         elif action == "seek" and not success:
             self.seek_failed.emit("此次定位未成功，播放器仍可继续播放。")
+        elif action == "capture":
+            self.frame_captured.emit(success)
         elif action.startswith("property:") and success and self.selected_entry is not None:
             if self.started_entry == self.selected_entry:
                 self.property_changed.emit(action.removeprefix("property:"), message.get("data"))
@@ -295,14 +328,16 @@ class MpvPlayer(QObject):
 
     def _process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self._fail("mpv 无法启动，请检查播放组件。")
+            self._fail("mpv 无法启动，请检查播放组件。", reason=self.process.errorString())
 
-    def _process_finished(self, *_):
+    def _process_finished(self, code=0, *_):
         if not self.closing:
             self.socket.abort()
-            self._fail("播放器已退出，点击播放可重新启动。")
+            self._fail("播放器已退出，点击播放可重新启动。", reason=f"退出码 {code}")
 
-    def _fail(self, message: str, *, can_switch: bool = False):
+    def _fail(self, message: str, *, can_switch: bool = False, reason=None):
+        if not self.closing:
+            log.warning("%s 原因：%s；地址：%s", message, reason or "未提供", without_queries(self.address))
         self.retry.stop()
         self.load_timer.stop()
         self.load_number += 1
@@ -310,4 +345,3 @@ class MpvPlayer(QObject):
         self.pending_load = None
         if not self.closing:
             self.failed.emit(message, can_switch)
-

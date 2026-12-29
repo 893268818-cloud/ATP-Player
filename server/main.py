@@ -11,6 +11,7 @@ import gc
 import hashlib
 import hmac
 import html
+import json
 import logging
 import math
 import os
@@ -38,16 +39,16 @@ import marquee_shield
 from media_catalog import MediaItem, normalized
 from resume_store import ResumeStore
 import stream_prober
-from tmdb_enricher import enrich_online_title, extract_episode_number
+from tmdb_enricher import enrich_online_title, extract_episode_number, resolve_tmdb_key, save_tmdb_key
 
 from .db import Database
-from .indexer import Indexer, pinyin_keys
+from .indexer import Indexer, pinyin_keys, sync_favorites
 from .relay import Relay
 from .search import SearchEngine, SearchKind
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 STATIC = Path(__file__).resolve().parent / "static"
-LEGACY_DEMO = Path(__file__).resolve().parent / "demo" / "demo.m3u"
 DATA = Path(os.environ.get("HLS_DATA_DIR", ROOT / "data"))
 TOKEN = os.environ.get("HLS_TOKEN", "")
 FINISHED_RATIO = 0.95
@@ -64,6 +65,8 @@ class Services:
     def __init__(self, data_dir: Path):
         self.data_dir = data_dir
         self.db = Database(data_dir / "library.sqlite3")
+        with self.db.write_lock, self.db.connect() as db:
+            sync_favorites(db)
         self.indexer = Indexer(self.db)
         self.search = SearchEngine(self.db)
         self.desktop_progress = ResumeStore(data_dir / "progress.sqlite3")
@@ -108,17 +111,13 @@ class Services:
 async def lifespan(app: FastAPI):
     services = Services(DATA)
     app.state.services = services
-    with services.db.write_lock, services.db.connect() as db:
-        removed = db.execute("DELETE FROM source WHERE kind='playlist' AND path=?", (str(LEGACY_DEMO),))
-        if removed.rowcount:
-            db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
     services.indexer.schedule_all()
     yield
     services.indexer.pool.shutdown(wait=False, cancel_futures=True)
     await services.relay.close()
 
 
-app = FastAPI(title="ATP", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="ATP", version=VERSION, lifespan=lifespan)
 
 
 def svc(request: Request) -> Services:
@@ -152,17 +151,38 @@ async def guard(request: Request, call_next):
 def health(request: Request):
     with svc(request).db.connect() as db:
         titles = db.execute("SELECT COUNT(*) FROM title").fetchone()[0]
-    return {"ok": True, "titles": titles, "auth": bool(TOKEN), "scanning": len(svc(request).indexer.running)}
+    return {"ok": True, "titles": titles, "auth": bool(TOKEN), "scanning": len(svc(request).indexer.running),
+            "version": app.version}
 
 
 # ---------- 搜索 ----------
 
 @app.get("/api/online/recommendations/{category}")
-def online_recommendations(category: Literal["home", "movies", "series", "anime", "variety", "shorts"]):
+def online_recommendations(request: Request, category: Literal["home", "movies", "series", "anime", "variety", "shorts"],
+                           cached: bool = False, with_status: bool = False):
+    database = svc(request).db
+
+    def last_shelves():
+        with database.connect() as db:
+            row = db.execute("SELECT shelves FROM recommendation_cache WHERE category=?", (category,)).fetchone()
+        return json.loads(row["shelves"]) if row else []
+
+    if cached:
+        return last_shelves()
     try:
-        return [asdict(shelf) for shelf in recommendations(category)]
+        shelves = [asdict(shelf) for shelf in recommendations(category)]
     except OnlineCatalogError as exc:
+        shelves = last_shelves()
+        if shelves:
+            return {"shelves": shelves, "error": str(exc)} if with_status else shelves
         raise HTTPException(502, str(exc)) from exc
+    if shelves:
+        with database.write_lock, database.connect() as db:
+            db.execute("""
+                INSERT INTO recommendation_cache (category, shelves) VALUES (?, ?)
+                ON CONFLICT(category) DO UPDATE SET shelves=excluded.shelves
+            """, (category, json.dumps(shelves, ensure_ascii=False)))
+    return {"shelves": shelves, "error": ""} if with_status else shelves
 
 
 @app.get("/api/online/search")
@@ -198,7 +218,7 @@ def online_catalog(
 
 @app.get("/api/online/titles/{work_id}")
 def online_title(request: Request, work_id: int, name: str = Query(min_length=1, max_length=240),
-                 line: str = Query("", max_length=64), playback: bool = False):
+                 line: str = Query("", max_length=64), playback: bool = False, resume: bool = False):
     show = MediaItem(name, "", f"{BASE_URL}detail/{work_id}.html", "", "online-title")
     try:
         details = online_details(show)
@@ -207,6 +227,19 @@ def online_title(request: Request, work_id: int, name: str = Query(min_length=1,
     services = svc(request)
     default = details.lines[0] if details.lines else None
     selected = next((available for available in details.lines if available.id == line), default)
+    resume_index = None
+    entry = services.desktop_progress.online_entry(str(work_id)) if resume else None
+    if entry:
+        preferred = next((available for available in details.lines if available.id == entry["line_id"]), selected)
+        selected = preferred
+        for available in sorted(details.lines, key=lambda available: available is not preferred):
+            matches = [index for index, item in enumerate(available.episodes)
+                       if (item.progress_key or item.address) == entry["episode_key"]]
+            if len(matches) == 1:
+                next_index = matches[0] + bool(entry["finished"])
+                if next_index < len(available.episodes):
+                    selected, resume_index = available, next_index
+                    break
     episodes = selected.episodes if selected else ()
     positions = services.desktop_progress.positions(
         (item.progress_key or item.address, *item.previous_addresses) for item in episodes
@@ -247,6 +280,7 @@ def online_title(request: Request, work_id: int, name: str = Query(min_length=1,
         "source_url": show.address,
         "playback_ref": services.remember_playback_title(details) if playback and selected else "",
         "line_id": selected.id if selected else "",
+        "resume_index": resume_index,
         "lines": [{"id": item.id, "name": item.name, "episode_count": len(item.episodes)} for item in details.lines],
         "episodes": [asdict(item) for item in episodes],
         "positions": positions,
@@ -272,6 +306,26 @@ def online_title_enrich(
         episode_count=episodes,
         data_dir=svc(request).data_dir,
     )
+
+
+class TmdbKeyIn(BaseModel):
+    key: str = Field("", max_length=64, pattern=r"^\s*(?:[0-9a-fA-F]{32})?\s*$")
+
+
+@app.get("/api/settings/tmdb")
+def tmdb_settings(request: Request):
+    """只返回是否已配置，不回传密钥。"""
+    return {"configured": bool(resolve_tmdb_key(svc(request).data_dir))}
+
+
+@app.put("/api/settings/tmdb")
+def save_tmdb_settings(request: Request, body: TmdbKeyIn):
+    data_dir = svc(request).data_dir
+    try:
+        save_tmdb_key(data_dir, body.key.strip())
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "无法保存设置，请检查数据目录里的 settings.json。") from exc
+    return {"configured": bool(resolve_tmdb_key(data_dir))}
 
 
 def _match_cached_online(query: str, limit: int = 4) -> list[dict]:
@@ -352,6 +406,7 @@ def search(
     page: int = Query(1, ge=1, le=1000),
     size: int = Query(24, ge=1, le=100),
     include_online: bool = False,
+    preview: bool = False,
 ):
     offset = (page - 1) * size
     online_page = []
@@ -369,7 +424,8 @@ def search(
             online_error = str(exc)
 
     result = svc(request).search.search(q, kind=kind, genre=genre, year=year, sort=sort,
-                                        offset=max(0, offset - online_total), limit=size - len(online_page))
+                                        offset=max(0, offset - online_total), limit=size - len(online_page),
+                                        log_query=not preview)
     result.update(page=page, size=size)
     if include_online:
         if q.strip() and (online_total > 0 or result["total"] > 0):
@@ -426,6 +482,7 @@ def home(request: Request):
             "title_id": r["title_id"], "name": r["name"], "episode_id": r["episode_id"],
             "label": r["label"], "seconds": r["seconds"], "duration": r["duration"], "finished": bool(done),
             "poster": f"/api/titles/{r['title_id']}/poster",
+            "updated_at": r["updated_at"],
         }))
     for r in online_rows:
         done = r["duration"] and r["seconds"] >= r["duration"] * FINISHED_RATIO
@@ -433,7 +490,7 @@ def home(request: Request):
             "kind": "online",
             "work_id": r["work_id"], "name": r["name"], "line_id": r["line_id"],
             "label": r["episode_label"], "seconds": r["seconds"], "duration": r["duration"],
-            "finished": bool(done), "poster": r["poster"],
+            "finished": bool(done), "poster": r["poster"], "updated_at": r["updated_at"],
         }))
     continuing.sort(key=lambda pair: pair[0], reverse=True)
     merged_continue = [item for _, item in continuing[:12]]
@@ -447,6 +504,7 @@ def home(request: Request):
     return {
         "featured": featured,
         "continue": merged_continue,
+        "online_continue": services.desktop_progress.recent_online(),
         "favorites": favorite_items,
         "recent": everything["items"][:18],
         "genres": rows_by_genre,
@@ -467,7 +525,8 @@ def title_detail(request: Request, title_id: int):
     with services.db.connect() as db:
         row = _title_row(db, title_id)
         episodes = [dict(e) for e in db.execute(
-            """SELECT e.id, e.label, e.season, e.number, e.address, e.progress_key, s.name AS source
+            """SELECT e.id, e.label, e.season, e.number, e.address, e.progress_key, e.source_id, e.sort_key,
+                      s.name AS source
                  FROM episode e JOIN source s ON s.id = e.source_id
                 WHERE e.title_id=? ORDER BY e.sort_key, s.name""", (title_id,))]
         progress = _progress_map(db, [e["progress_key"] for e in episodes], services)
@@ -477,7 +536,8 @@ def title_detail(request: Request, title_id: int):
         ).fetchone() is not None
     resume = None
     latest = 0
-    for index, ep in enumerate(episodes):
+    by_id = {ep["id"]: ep for ep in episodes}
+    for ep in episodes:
         p = progress.get(ep.pop("progress_key"))
         ep["kind"] = "local" if not ep["address"].startswith("http") else "remote"
         ep.pop("address")
@@ -486,8 +546,12 @@ def title_detail(request: Request, title_id: int):
         ep["finished"] = bool(p and p["duration"] and p["seconds"] >= p["duration"] * FINISHED_RATIO)
         if p and p["updated_at"] >= latest:
             latest = p["updated_at"]
-            target = episodes[index + 1] if ep["finished"] and index + 1 < len(episodes) else ep
+            order = _play_order(episodes, ep)
+            following = order.index(ep["id"]) + 1
+            target = by_id[order[following]] if ep["finished"] and following < len(order) else ep
             resume = {"episode_id": target["id"], "label": target["label"]}
+    for ep in episodes:
+        del ep["source_id"], ep["sort_key"]
     seasons = sorted({e["season"] for e in episodes if e["season"]})
     return {
         **{k: row[k] for k in ("id", "name", "original_name", "kind", "year", "overview", "rating")},
@@ -539,6 +603,26 @@ def backdrop(request: Request, title_id: int):
 
 # ---------- 播放 ----------
 
+def _play_order(episodes: list, current) -> list[int]:
+    """当前集所在的播放顺序。同一集存在多个来源或版本时只算一次，优先沿用当前来源。"""
+    order, chosen = [], {}
+    for ep in episodes:
+        same_source = ep["source_id"] == current["source_id"]
+        if not ep["label"]:  # 没有集数的是电影分段，其他来源的只是重复版本
+            if same_source:
+                order.append(ep)
+            continue
+        rank = 2 if ep["id"] == current["id"] else int(same_source)
+        if ep["sort_key"] not in chosen:
+            chosen[ep["sort_key"]] = (rank, len(order))
+            order.append(ep)
+        elif rank > chosen[ep["sort_key"]][0]:
+            position = chosen[ep["sort_key"]][1]
+            chosen[ep["sort_key"]] = (rank, position)
+            order[position] = ep
+    return [ep["id"] for ep in order]
+
+
 def _episode(db, episode_id: int):
     row = db.execute(
         """SELECT e.*, t.name, s.path AS source_path, s.kind AS source_kind
@@ -556,8 +640,9 @@ def episode_info(request: Request, episode_id: int):
     with services.db.connect() as db:
         row = _episode(db, episode_id)
         p = _progress_map(db, [row["progress_key"]], services).get(row["progress_key"])
-        siblings = [r[0] for r in db.execute(
-            "SELECT id FROM episode WHERE title_id=? ORDER BY sort_key", (row["title_id"],))]
+        siblings = _play_order(db.execute(
+            "SELECT id, source_id, label, sort_key FROM episode WHERE title_id=? ORDER BY sort_key, address",
+            (row["title_id"],)).fetchall(), row)
     i = siblings.index(episode_id)
     remote = row["address"].startswith(("http://", "https://"))
     return {
@@ -707,6 +792,7 @@ def set_online_episode_watched(request: Request, body: OnlineWatchedIn):
             (body.progress_key, body.work_id, body.episode_label, duration, 1 if body.watched else 0, now),
         )
         services.desktop_progress.reset(keys)
+        services.desktop_progress.mark_online(body.work_id, keys, finished=body.watched)
         row = db.execute(
             "SELECT progress_key, duration FROM online_history WHERE work_id=?",
             (body.work_id,),
@@ -800,6 +886,7 @@ def delete_online_history(request: Request, work_id: str):
         db.execute("DELETE FROM online_episode_state WHERE work_id=?", (work_id,))
         if keys:
             services.desktop_progress.reset(keys)
+        services.desktop_progress.delete_online(work_id)
     return Response(status_code=204)
 
 
@@ -822,6 +909,7 @@ def clear_all_history(request: Request):
         db.execute("DELETE FROM online_episode_state")
         if keys:
             services.desktop_progress.reset(keys)
+        services.desktop_progress.delete_online()
     return Response(status_code=204)
 
 
@@ -903,12 +991,11 @@ def save_favorite(request: Request, body: FavoriteIn):
     now = time.time()
     services = svc(request)
     with services.db.write_lock, services.db.connect() as db:
-        if body.kind == "local":
-            _title_row(db, title_id)
+        slug = _title_row(db, title_id)["slug"] if body.kind == "local" else ""
         db.execute(
             """INSERT INTO favorite
-               (fav_key, kind, work_id, title_id, name, poster, status, rating, line_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               (fav_key, kind, work_id, title_id, name, poster, status, rating, line_id, created_at, slug)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(fav_key) DO UPDATE SET
                  name=excluded.name,
                  poster=CASE WHEN excluded.poster != '' THEN excluded.poster ELSE favorite.poster END,
@@ -916,7 +1003,7 @@ def save_favorite(request: Request, body: FavoriteIn):
                  rating=COALESCE(excluded.rating, favorite.rating),
                  line_id=CASE WHEN excluded.line_id != '' THEN excluded.line_id ELSE favorite.line_id END,
                  created_at=excluded.created_at""",
-            (fav_key, body.kind, work_id, title_id, body.name.strip(), body.poster, body.status, rating, body.line_id, now),
+            (fav_key, body.kind, work_id, title_id, body.name.strip(), body.poster, body.status, rating, body.line_id, now, slug),
         )
     return {"favorited": True, "fav_key": fav_key}
 
@@ -998,7 +1085,7 @@ def add_source(request: Request, body: SourceIn):
         raise HTTPException(422, "请填写存在的视频文件夹，或 M3U / M3U8 片库文件路径")
     path = path.resolve()
     services = svc(request)
-    with services.db.connect() as db:
+    with services.db.write_lock, services.db.connect() as db:
         if db.execute("SELECT 1 FROM source WHERE path=?", (str(path),)).fetchone():
             raise HTTPException(409, "这个来源已经添加过了")
         cursor = db.execute("INSERT INTO source (kind, path, name) VALUES (?, ?, ?)",
@@ -1020,6 +1107,7 @@ def remove_source(request: Request, source_id: int):
     with services.db.write_lock, services.db.connect() as db:
         db.execute("DELETE FROM source WHERE id=?", (source_id,))
         db.execute("DELETE FROM title WHERE id NOT IN (SELECT DISTINCT title_id FROM episode)")
+        sync_favorites(db)
     return Response(status_code=204)
 
 

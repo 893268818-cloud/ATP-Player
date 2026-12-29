@@ -1,6 +1,8 @@
 """管理 ATP 的链接下载和本地文件交付。"""
+import logging
 from pathlib import Path
 import re
+import sys
 import tempfile
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -11,9 +13,12 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from atp_config import find_tool
+from app_log import without_queries
+from atp_config import download_directory, find_tool
+from child_jobs import bind_to_parent
 from qt_glass import install_glass_button
 
+log = logging.getLogger("hls.downloads")
 
 DOWNLOAD_STYLE = """
 QDialog#downloads { background: #08090b; }
@@ -95,6 +100,7 @@ class DownloadJob(QProcess):
         self.output = ""
         self.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.readyReadStandardOutput.connect(self._progress)
+        self.started.connect(lambda: bind_to_parent(self.processId()))
         self.finished.connect(self._finished)
         self.errorOccurred.connect(self._process_error)
 
@@ -117,12 +123,17 @@ class DownloadJob(QProcess):
         tool = "ffmpeg" if self.kind == "hls" else "aria2c"
         if not (executable := find_tool(tool)):
             package = "ffmpeg" if self.kind == "hls" else "aria2"
-            self._end(f"缺少 {tool}，可用 brew install {package} 安装。", ok=False)
+            if sys.platform == "darwin":
+                message = f"缺少 {tool}，可用 brew install {package} 安装。"
+            else:
+                message = f"缺少 {tool}。请安装 Windows 版 {package} 并将其加入 PATH。"
+            self._end(message, ok=False)
             return
         try:
             if self.temporary is None:
                 self.directory.mkdir(parents=True, exist_ok=True)
-                self.temporary = tempfile.TemporaryDirectory(prefix=".atp-", dir=self.directory)
+                self.temporary = tempfile.TemporaryDirectory(prefix=".atp-", dir=self.directory,
+                                                             ignore_cleanup_errors=True)
         except OSError:
             self._end("无法写入下载位置，请换一个文件夹。", ok=False)
             return
@@ -168,6 +179,7 @@ class DownloadJob(QProcess):
             self._end("已取消", ok=False)
             return
         if code or exit_status != QProcess.ExitStatus.NormalExit:
+            log.warning("%s 下载失败，退出码 %s：%s", self.kind, code, without_queries(self.output[-1500:]).strip())
             self._end("下载失败，链接可能失效、无法访问或格式不受支持。", ok=False)
             return
         try:
@@ -194,13 +206,16 @@ class DownloadJob(QProcess):
                 files = [path for path in self.work.iterdir() if path.suffix != ".aria2"]
                 if not files:
                     raise ValueError("磁力链接未生成文件。")
-                self.result = Path(tempfile.mkdtemp(prefix=f"{safe_name(self.title)}-", dir=self.directory))
+                # 先在临时目录里归拢，再整个改名交付：中途失败时不会留下半套文件
+                bundle = Path(tempfile.mkdtemp(prefix="bundle-", dir=self.work))
                 for path in files:
-                    path.rename(self.result / path.name)
+                    path.rename(bundle / path.name)
+                self.result = self._publish_folder(bundle)
         except ValueError as exc:
             self._end(str(exc), ok=False)
             return
-        except OSError:
+        except OSError as exc:
+            log.warning("下载文件未能保存：%s", exc)
             self._end("无法保存下载文件，请检查磁盘空间和目录权限。", ok=False)
             return
         self._end("已完成", ok=True)
@@ -221,6 +236,15 @@ class DownloadJob(QProcess):
             except OSError:
                 destination.unlink(missing_ok=True)
                 raise
+
+    def _publish_folder(self, source: Path) -> Path:
+        """把整理好的文件夹改名到下载位置，不覆盖同名文件夹。"""
+        number = 1
+        destination = self.directory / safe_name(self.title)
+        while destination.exists():
+            number += 1
+            destination = self.directory / f"{safe_name(self.title)} ({number})"
+        return source.rename(destination)
 
     def cancel(self):
         """取消仍在运行的下载，并清理本次临时文件。"""
@@ -258,7 +282,7 @@ class DownloadsDialog(QDialog):
         self.resize(720, 420)
         self.setMinimumSize(620, 390)
         self.jobs = []
-        self.directory = Path.home() / "Downloads" / "ATP"
+        self.directory = download_directory()
         self.title = ""
         self.url = QLineEdit()
         self.url.setAccessibleName("下载链接")

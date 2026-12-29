@@ -1,6 +1,6 @@
 # ATP 桌面程序
 
-双击 `ATP.exe` 启动。单文件版已内置 Python、Qt WebEngine 和 mpv。放在原项目目录运行会沿用现有的 `data` 目录，单独复制到其他目录运行时会把数据保存在 `%LOCALAPPDATA%\ATP`。
+双击 `ATP.exe` 启动。单文件版已内置 Python、Qt WebEngine 和 mpv。数据保存在程序旁边的 `data` 目录，下载的影片默认保存在旁边的 `下载` 目录。`%LOCALAPPDATA%\ATP` 里已有旧版本的记录时继续用那里；程序所在的文件夹写不进去时，数据也存在那里，影片存到用户的 `Downloads\ATP`。
 
 macOS 使用 `ATP.app`。Mac 构建、播放和下载组件见[项目首页](../README.md#macos)。
 
@@ -27,8 +27,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Setup HLS Player.ps1"
 
 脚本会创建 `.venv` 并安装运行依赖。如果目录中没有 mpv，脚本会使用源码复现包内的压缩包，或下载并校验固定版本的 mpv。
 
-- 入口：`desktop.py`。旧的单窗口播放器 `app.py` 仍可单独运行。
-- 数据：`data\library.sqlite3` 存片库索引，`data\progress.sqlite3` 存续播进度（与 `app.py` 共用），`data\app.log` 是日志。
+- 入口：`desktop.py`。`app.py` 是播放窗口的公共部分，不单独运行。
+- 数据：`data\library.sqlite3` 存片库索引，`data\progress.sqlite3` 存续播进度，`data\app.log` 是日志。
 - 测试：`.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v`
 - 桌面播放联调可运行 `.\.venv\Scripts\python.exe -B -m tests.smoke_desktop`。需要 Windows 桌面会话，会短暂打开片库窗口。
 - 只调试后端：`.\.venv\Scripts\python.exe -B -m server`，然后打开 http://127.0.0.1:8765/docs 查看接口文档。
@@ -81,7 +81,11 @@ main.py ── 路由、令牌校验、安全响应头、静态页面
 
 提交关键词后，搜索结果页会同时查询本地片库和在线片源，可以按剧集、电影、动漫、综艺纪录和短剧筛选，两边的结果一起计数。每页最多显示 12 部，可以点页码换页。题材和年份筛选用于本地片库。
 
+本地结果会在在线片源响应前显示。在线搜索失败时，可以继续操作本地结果，并单独重试在线搜索。推荐页会先显示上一次成功加载的片单，等待刷新结果。
+
 在线详情页显示片源提供的海报、剧情、导演、主演和播出信息。长剧集列表支持按集名筛选，并显示各集的已播时间。在线观看沿用原播放器的续播记录，剧集可用性取决于在线来源和当前网络。
+
+首页顶部的「继续观看」汇总本地和在线播放记录。点击最近观看的在线影片，会重新核对可用线路和剧集，并接着原进度播放。某一集已播完时，会尝试打开下一集。
 
 在线详情按片源网页的线路面板分别显示选集。片源明确标明总集数时，会排除出现超范围集号的线路，并优先展示剧集较齐全的线路。切换线路后，选集、上一集和下一集都使用所选线路。
 

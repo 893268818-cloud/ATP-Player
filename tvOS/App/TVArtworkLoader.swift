@@ -18,7 +18,7 @@ final class TVArtworkCache: @unchecked Sendable {
     private var session: URLSession
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private let diskDirectory: URL
-    private let userAgent = "ATP-TV/1.5 (https://github.com/893268818-cloud/ATP-Open)"
+    private let userAgent = "ATP-TV/1.5 (https://github.com/893268818-cloud/ATP-Player)"
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     init() {

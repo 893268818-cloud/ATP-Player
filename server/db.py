@@ -128,6 +128,18 @@ MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS favorite_recent ON favorite(created_at DESC);
     """,
+    # v5 — merged from the Windows/mobile line. IF NOT EXISTS makes the migration
+    # safe for databases that already created this table under its old v2 slot.
+    """
+    CREATE TABLE IF NOT EXISTS recommendation_cache (
+        category TEXT PRIMARY KEY,
+        shelves  TEXT NOT NULL
+    );
+    """,
+    # v6 — 本地片目编号会被 SQLite 复用，收藏改为记住稳定的片目键
+    """
+    ALTER TABLE favorite ADD COLUMN slug TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 
@@ -162,5 +174,12 @@ class Database:
     @staticmethod
     def _migrate(db: sqlite3.Connection):
         version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 2:
+            # Both development lines used user_version=2 for different schemas.
+            # Detect the former windows-mobile branch and replay the shared v2–v4
+            # migrations idempotently before applying the unified v5 cache table.
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "recommendation_cache" in tables and "online_history" not in tables:
+                version = 1
         for index, script in enumerate(MIGRATIONS[version:], start=version + 1):
             db.executescript(f"BEGIN;{script};PRAGMA user_version={index};COMMIT;")

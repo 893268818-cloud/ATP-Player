@@ -4,19 +4,21 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 import shiboken6
 from PySide6.QtCore import QTimer
 from PySide6.QtTest import QTest
+
 import desktop
-from atp_config import create_application
-from keke_online import BASE_URL, OnlineDetails, OnlineLine, OnlineTitle, RecommendationShelf
+from atp_config import create_application, find_tool
+from keke_online import BASE_URL, CatalogPage, OnlineCatalogError, OnlineDetails, OnlineLine, OnlineTitle, RecommendationShelf
 from media_catalog import MediaItem
 from online_playback import OnlinePlayback
 from resume_store import ResumeStore
-from tests.smoke_playback import local_hls, wait_for
+from tests.smoke_playback import check_mpv_properties, local_hls, wait_for
 
 
 def evaluate(window, script):
@@ -36,11 +38,26 @@ def click(window, selector):
     wait_for(window, click_when_ready, f"Library button {selector}")
 
 
-def smoke(window, server, directory, address):
+def smoke_file_startup(window, directory):
     videos = directory / "videos"
     videos.mkdir()
     local_video = videos / "本地样片.ts"
     shutil.copyfile(next(directory.glob("sample*.ts")), local_video)
+    window.play_local_file(str(local_video))
+    wait_for(window, lambda: window.url == str(local_video.resolve()) and window.playable and window.position > 0.25,
+             "Local video opened directly, before indexing")
+    assert window.episode is None and window.stack.currentWidget() is window.player_page
+    assert window.server is None and window.view is None
+    actions = window.speed_button.menu().actions()
+    next(action for action in actions if action.data() == 0.75).trigger()
+    check_mpv_properties(window, speed=0.75)
+    next(action for action in actions if action.data() == 1.0).trigger()
+    check_mpv_properties(window, speed=1.0)
+    print("Opened a local file and switched its playback speed before creating the library.")
+    return local_video
+
+
+def smoke(window, server, directory, address, local_video):
     playlist = directory / "catalog.m3u"
     playlist.write_text(
         f"#EXTM3U\n#EXTINF:-1,Bridge Sample S01E01\n{address}\n"
@@ -51,7 +68,7 @@ def smoke(window, server, directory, address):
     hls_search = "/api/search?q=Bridge"
 
     click(window, '[data-nav="sources"]')
-    with patch.object(desktop.QFileDialog, "getExistingDirectory", return_value=str(videos)):
+    with patch.object(desktop.QFileDialog, "getExistingDirectory", return_value=str(local_video.parent)):
         click(window, ".add-source .primary")
         wait_for(window, lambda: server.api("GET", local_search)["total"], "Folder indexed")
     with patch.object(desktop.QFileDialog, "getOpenFileName", return_value=(str(playlist), "")):
@@ -93,8 +110,6 @@ def smoke(window, server, directory, address):
 
 def smoke_downloads(window, directory, address):
     """用真实本机 HTTP 链接验证 aria2、HLS 识别和文件保存。"""
-    from atp_config import find_tool
-
     click(window, "#downloads:not([hidden])")
     wait_for(window, lambda: window.downloads and window.downloads.isVisible(), "Download panel")
     panel = window.downloads
@@ -116,11 +131,11 @@ def smoke_downloads(window, directory, address):
     extensionless = directory / "playlist"
     extensionless.write_bytes((directory / "sample.m3u8").read_bytes())
     video = download(address.rsplit("/", 1)[0] + "/playlist")
-    probe = subprocess.check_output([
-        find_tool("ffprobe"), "-v", "error", "-show_entries", "stream=codec_type:format=duration",
-        "-of", "default=noprint_wrappers=1", str(video),
-    ], text=True)
-    assert "codec_type=video" in probe and "codec_type=audio" in probe and "duration=24." in probe, probe
+    probe = subprocess.run([
+        find_tool("ffmpeg"), "-hide_banner", "-i", str(video),
+        "-map", "0:v:0", "-map", "0:a:0", "-t", "0.1", "-f", "null", "-",
+    ], check=True, capture_output=True, encoding="utf-8", errors="replace").stderr
+    assert "Video:" in probe and "Audio:" in probe and "Duration: 00:00:24." in probe, probe
     panel.close()
     print("aria2 downloaded identical HTTP bytes and preserved the first copy. Extensionless HLS produced a 24-second MKV with audio and video.")
 
@@ -175,8 +190,68 @@ def smoke_search_filters(window):
     print("Combined category counts, three numbered pages, and detail navigation verified.")
 
 
+def smoke_catalog(window):
+    film = OnlineTitle("1700", "Catalog fixture", rating=8.7)
+    choices = {"genre": (("剧情", "剧情"),), "region": (("美国", "美国"),), "year": (("2020", "2020"),)}
+
+    def catalog(category, genre, region, year, page, order="3"):
+        assert category == "movies"
+        return CatalogPage((film,), choices, page > 1, page == 1)
+
+    with patch("server.main.catalog_page", side_effect=catalog) as lookup, \
+         patch("server.main.online_details", return_value=OnlineDetails(film, ())):
+        window.page.runJavaScript("location.hash = '#/browse/movies?library=1'")
+        wait_for(window, lambda: evaluate(window, "document.querySelector('.browse-grid .rating')?.textContent === '8.7'"),
+                 "Browse results show the provided score")
+        selected = {"region": "", "genre": "", "year": ""}
+        for name, option in (("region", "美国"), ("genre", "剧情"), ("year", "2020")):
+            selected[name] = option
+            window.page.runJavaScript(f"""
+                (() => {{ const select = document.querySelector('.browse-filters select[name={name}]');
+                select.value = {option!r}; select.dispatchEvent(new Event('change')); }})();
+            """)
+            wait_for(window, lambda: lookup.call_args.args == ("movies", selected["genre"], selected["region"], selected["year"], 1)
+                     and evaluate(window, "!!document.querySelector('.browse-grid .rating')"),
+                     f"Apply the {name} browse filter")
+        click(window, '.search-pages a[href$="page=2"]')
+        wait_for(window, lambda: evaluate(window, "document.querySelector('.search-pages span')?.textContent === '第 2 页'"),
+                 "Advance the filtered catalog page")
+        lookup.assert_called_with("movies", "剧情", "美国", "2020", 2, order="3")
+        click(window, ".browse-grid .recommendation-card")
+        click(window, ".online-back")
+        wait_for(window, lambda: evaluate(window, """
+            document.querySelector('.search-pages span')?.textContent === '第 2 页' &&
+            document.querySelector('.browse-filters select[name=region]')?.value === '美国'
+        """), "Return from the title to the filtered catalog page")
+    print("Verified catalog filters, poster scores, pagination and return from detail.")
+
+
+def smoke_local_search_without_online(window):
+    window.show_library()
+    requested, release = Event(), Event()
+
+    def unavailable(_query):
+        requested.set()
+        release.wait(timeout=15)
+        raise OnlineCatalogError("测试在线片源超时")
+
+    with patch("server.main.search_titles", side_effect=unavailable):
+        window.page.runJavaScript("location.hash = '#/search?q=Bridge'")
+        try:
+            wait_for(window, lambda: requested.is_set() and evaluate(window, """
+                !!document.querySelector('.online-search-pending') && !!document.querySelector('#view .grid .card')
+            """), "Local results appear while the online provider is waiting")
+        finally:
+            release.set()
+        wait_for(window, lambda: evaluate(window, """
+            !!document.querySelector('.online-results button') && !!document.querySelector('#view .grid .card')
+        """), "Local results stay usable after online search fails")
+    print("Verified local search during an online request and after its failure.")
+
+
 def smoke_online(window, address):
     window.show_library()
+    window.fastest_line_button.setChecked(False)
     title = "Bridge Archive"
     first = OnlineTitle("123", "Bridge Online")
     show = OnlineTitle("124", title, overview="A fixture synopsis.", tags=("2026",), director="Fixture Director")
@@ -233,9 +308,9 @@ def smoke_online(window, address):
         wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-preview')"), "Online search preview")
         assert "A fixture synopsis" in evaluate(window, "document.querySelector('.online-preview').innerText")
         window.page.runJavaScript("search.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));")
-        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-credits')"), "Online title details")
+        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.cinema-credits-inline')"), "Online title details")
         assert evaluate(window, "location.hash.startsWith('#/online/124?')")
-        assert "Fixture Director" in evaluate(window, "document.querySelector('.online-credits').innerText")
+        assert "Fixture Director" in evaluate(window, "document.querySelector('.cinema-credits-inline').innerText")
         assert "0:09" in evaluate(window, "document.querySelector('.online-title .ep:nth-child(2)').innerText")
         click(window, ".online-back")
         click(window, '.online-results a[href^="#/online/124?"]')
@@ -276,6 +351,13 @@ def smoke_online(window, address):
         window.show_library()
         wait_for(window, lambda: evaluate(window, "document.querySelector('.online-line-select')?.value === 'backup'"),
                  "Returning from playback retains the selected line")
+        window.page.runJavaScript("location.hash = '#/'")
+        click(window, '.home-continue a[href^="#/online/124?"]')
+        wait_for(window, lambda: window.url == address + "?episode=1&line=Backup" and window.playable
+                 and window.position > 0.25, "Continue the exact online episode from the homepage")
+        window.show_library()
+        wait_for(window, lambda: evaluate(window, "document.querySelector('.online-line-select')?.value === 'backup'"),
+                 "Returning from homepage playback retains the selected line")
         fail_every_line = True
         window.auto_line_button.setChecked(True)
         first_attempt = len(attempted)
@@ -294,14 +376,17 @@ def smoke_discovery(window):
         "anime": (RecommendationShelf("日本动漫", "anime", (anime,)),),
     }
     with patch("server.main.recommendations", side_effect=feeds.__getitem__), \
+         patch("server.main.catalog_page", return_value=CatalogPage((), {}, False, False)), \
          patch("server.main.online_details", return_value=OnlineDetails(anime, ())):
+        window.show_library()
+        wait_for(window, lambda: window.page.url().scheme() == "http", "Library startup", timeout=45)
         click(window, ".spotlight-pick:nth-child(2)")
         assert evaluate(window, "document.querySelector('.spotlight-copy h1').textContent") == "Movie 2"
         assert evaluate(window, "document.querySelectorAll('.recommendation-card').length") == 6
         click(window, '[data-nav="anime"]')
         click(window, ".browse-anime .recommendation-card")
-        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-detail-card')"), "Recommended title details")
-        assert evaluate(window, "document.querySelector('.online-detail-card h1').textContent") == anime.name
+        wait_for(window, lambda: evaluate(window, "!!document.querySelector('.online-cinema-hero:not(.is-skeleton)')"), "Recommended title details")
+        assert evaluate(window, "document.querySelector('.online-cinema-hero:not(.is-skeleton) h1').textContent") == anime.name
         assert evaluate(window, "document.querySelector('.online-unavailable a').href") == f"{BASE_URL}detail/{anime.id}.html"
         assert evaluate(window, "!document.querySelector('.online-episodes')")
         click(window, ".online-back")
@@ -364,32 +449,37 @@ def main():
         directory = Path(scratch)
         with patch.object(desktop, "DATA", directory), patch.dict(os.environ, {"HLS_DATA_DIR": scratch}):
             with local_hls(directory) as address:
-                server = desktop.EmbeddedServer()
-                server.start()
-                window = desktop.DesktopWindow(ResumeStore(directory / "progress.sqlite3"), server)
+                window = desktop.DesktopWindow(ResumeStore(directory / "progress.sqlite3"))
                 window.show()
                 try:
+                    local_video = smoke_file_startup(window, directory)
                     smoke_discovery(window)
                     with patch("server.main.recommendations", return_value=()):
                         smoke_search_filters(window)
-                        smoke(window, server, directory, address)
+                        smoke_catalog(window)
+                        smoke(window, window.server, directory, address, local_video)
+                        smoke_local_search_without_online(window)
                         smoke_online(window, address)
                         if sys.platform == "darwin":
                             smoke_mac_auto_line(window, address)
+                        if find_tool("aria2c") and find_tool("ffmpeg"):
                             window.show_library()
                             smoke_downloads(window, directory, address)
                 except RuntimeError:
                     results = []
-                    window.page.runJavaScript(
-                        "JSON.stringify([location.href, document.querySelector('#view')?.innerText])", results.append,
-                    )
-                    wait_for(window, lambda: results, "Library page error details")
-                    print(f"Library page at failure: {results[0]!r}")
+                    if window.view is not None:
+                        window.page.runJavaScript(
+                            "JSON.stringify([location.href, document.querySelector('#view')?.innerText])", results.append,
+                        )
+                        wait_for(window, lambda: results, "Library page error details")
+                        print(f"Library page at failure: {results[0]!r}")
                     raise
                 finally:
+                    server = window.server
                     window.close()
                     shiboken6.delete(window)
-                    server.stop()
+                    if server is not None:
+                        server.stop()
                     QTest.qWait(100)
 
 

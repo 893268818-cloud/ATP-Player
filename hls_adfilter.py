@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import logging
 import re
 import ssl
+import time
 from collections import Counter
 from http.client import HTTPException
 from statistics import median
@@ -23,7 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from stream_prober import parse_master_variants, sanitize_url
+from stream_prober import TOTAL_TIMEOUT, _remaining, parse_master_variants, read_limited, sanitize_url
 
 log = logging.getLogger("hls.adfilter")
 
@@ -37,6 +38,9 @@ MAX_REMOVED_RATIO = 0.15
 MAX_REMOVED_TOTAL_SECONDS = 300.0
 
 _URI_ATTR_RE = re.compile(r'URI="([^"]+)"')
+_KEY_METHOD_NONE_RE = re.compile(r"[:,]\s*METHOD=NONE\b")
+_KEY_IV_RE = re.compile(r"[:,]\s*IV=", re.I)
+_KEY_FORMAT_RE = re.compile(r'[:,]\s*KEYFORMAT="([^"]*)"')
 _BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
 _AD_PATH_RE = re.compile(r"(?:^|/)(?:ad|ads|advert|adverts|guanggao|promo|sponsor)(?:/|_|-|\.)", re.I)
 _FPS_GRID = (24.0, 25.0, 30.0, 24000.0 / 1001.0, 30000.0 / 1001.0)
@@ -61,6 +65,24 @@ class AdFilterResult:
     removed_seconds: float
     ad_ranges: tuple[tuple[float, float], ...]
     media_url: str
+
+
+def _media_sequence(headers: list[str]) -> int:
+    for line in headers:
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            value = line.partition(":")[2].strip()
+            return int(value) if value.isdecimal() else 0
+    return 0
+
+
+def _with_explicit_iv(key_line: str, sequence: int) -> str:
+    """未声明 IV 的加密分片以原始序号为 IV；前面的分片被删后序号会变，需要显式写出。"""
+    if _KEY_METHOD_NONE_RE.search(key_line) or _KEY_IV_RE.search(key_line):
+        return key_line
+    key_format = _KEY_FORMAT_RE.search(key_line)
+    if key_format and key_format[1].lower() != "identity":
+        return key_line
+    return f"{key_line},IV=0x{sequence:032x}"
 
 
 def _resolve_attr_uri(line: str, base_url: str) -> str:
@@ -470,15 +492,21 @@ def filter_m3u8(text: str, base_url: str) -> AdFilterResult:
     emitted_key: str | None = None
     emitted_map: str | None = None
 
+    sequence = _media_sequence(headers) - 1
+    shifted = False
     for i, block in enumerate(blocks):
         if i in ad_indices:
+            sequence += len(block)
+            shifted = True
             continue
         if emitted_any and last_block_idx is not None and i != last_block_idx:
             out.append("#EXT-X-DISCONTINUITY")
         for seg in block:
-            if seg.key_line != emitted_key:
-                out.append(seg.key_line or "#EXT-X-KEY:METHOD=NONE")
-                emitted_key = seg.key_line
+            sequence += 1
+            key_line = _with_explicit_iv(seg.key_line, sequence) if seg.key_line and shifted else seg.key_line
+            if key_line != emitted_key:
+                out.append(key_line or "#EXT-X-KEY:METHOD=NONE")
+                emitted_key = key_line
             if seg.map_line and seg.map_line != emitted_map:
                 out.append(seg.map_line)
                 emitted_map = seg.map_line
@@ -501,15 +529,15 @@ def filter_m3u8(text: str, base_url: str) -> AdFilterResult:
     )
 
 
-def _fetch_text(url: str, timeout: float = FETCH_TIMEOUT) -> tuple[str, str]:
+def _fetch_text(url: str, timeout: float = FETCH_TIMEOUT, deadline: float | None = None) -> tuple[str, str]:
     safe = sanitize_url(url)
     openers = [build_opener(), build_opener(ProxyHandler({}))]
     last_error: Exception | None = None
     for opener in openers:
         try:
             req = Request(safe, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
-            with opener.open(req, timeout=timeout) as resp:
-                raw = resp.read(PLAYLIST_LIMIT + 1)
+            with opener.open(req, timeout=_remaining(timeout, deadline)) as resp:
+                raw = read_limited(resp, PLAYLIST_LIMIT + 1, deadline)
                 if len(raw) > PLAYLIST_LIMIT:
                     raise ValueError("playlist too large")
                 final_url = sanitize_url(resp.geturl() or safe)
@@ -539,19 +567,23 @@ def filter_prefetched_m3u8(media_text: str, media_url: str) -> AdFilterResult | 
         return None
 
 
-def prepare_clean_playlist(url: str, *, timeout: float = FETCH_TIMEOUT) -> AdFilterResult | None:
+def prepare_clean_playlist(
+    url: str, *, timeout: float = FETCH_TIMEOUT, deadline: float | None = None,
+) -> AdFilterResult | None:
     """拉取在线 .m3u8 播放清单并执行广告识别与过滤；非 HLS 或拉取失败时返回 None。"""
     safe = sanitize_url(url)
     parsed = urlsplit(safe)
     if parsed.scheme not in {"http", "https"} or ".m3u8" not in parsed.path.lower():
         return None
+    if deadline is None:
+        deadline = time.monotonic() + TOTAL_TIMEOUT
     try:
-        text, final_url = _fetch_text(safe, timeout=timeout)
+        text, final_url = _fetch_text(safe, timeout=timeout, deadline=deadline)
         if not text.lstrip("\ufeff").startswith("#EXTM3U"):
             return None
         variant = parse_master_variant(text, final_url)
         if variant:
-            text, final_url = _fetch_text(variant, timeout=timeout)
+            text, final_url = _fetch_text(variant, timeout=timeout, deadline=deadline)
             if not text.lstrip("\ufeff").startswith("#EXTM3U"):
                 return None
         return filter_m3u8(text, final_url)

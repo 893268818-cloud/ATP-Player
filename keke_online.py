@@ -459,13 +459,6 @@ def _cached(key, fetch, ttl=60):
             flight[0].set()
 
 
-def search_online(query: str) -> list[MediaItem]:
-    matches = search_titles(query)
-    exact = [item for item in matches if normalized(item.name) == normalized(query.strip())]
-    return [MediaItem(item.name, "", f"{BASE_URL}detail/{item.id}.html", "", "online-title")
-            for item in exact or matches]
-
-
 def search_titles(query: str) -> tuple[OnlineTitle, ...]:
     terms = tuple(keyword_terms(query))
     return _cached(("search", terms), lambda: _search(terms)) if terms else ()
@@ -720,13 +713,6 @@ def _keyword_score(item: OnlineTitle, terms: tuple[str, ...]) -> int:
             return 0
     phrase = "".join(char for term in terms for char in term if char.isalnum())
     return score + (len(terms) * 100 if phrase and phrase == compact_title else 0)
-
-
-def episodes_for(show: MediaItem) -> list[MediaItem]:
-    episodes = online_details(show).episodes
-    if not episodes:
-        raise OnlineCatalogError("在线片源暂时没有可选剧集。")
-    return list(episodes)
 
 
 def online_details(show: MediaItem) -> OnlineDetails:

@@ -1,4 +1,5 @@
 import http.client
+import os
 import ssl
 import tempfile
 import unittest
@@ -8,12 +9,21 @@ from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, build_opener
 
+import atp_config
 import hls_adfilter
 import keke_online
 import search_sort
 import tmdb_enricher
-from media_catalog import MediaCatalog, MediaItem
+from media_catalog import MediaItem
 from resume_store import ResumeStore
+
+
+class WebRenderingTests(unittest.TestCase):
+    def test_cpu_compositing_keeps_existing_flags_and_is_added_once(self):
+        with patch.dict(os.environ, {"QTWEBENGINE_CHROMIUM_FLAGS": "--foo"}):
+            atp_config.configure_web_rendering()
+            atp_config.configure_web_rendering()
+            self.assertEqual(os.environ["QTWEBENGINE_CHROMIUM_FLAGS"], "--foo --disable-gpu-compositing")
 
 
 class StorageTests(unittest.TestCase):
@@ -35,25 +45,6 @@ class StorageTests(unittest.TestCase):
 
         reopened = ResumeStore(self.database)
         self.assertEqual(reopened.position("episode-key", ("old-address",)), 0)
-
-    def test_catalog_imports_and_sorts_episodes_by_number(self):
-        catalog = MediaCatalog(self.database)
-        clip = self.root / "云海 第10集.mp4"
-        clip.touch()
-        catalog.add_folder(str(self.root))
-
-        playlist = self.root / "示例片库.m3u"
-        playlist.write_text(
-            '#EXTM3U\n#EXTINF:-1 group-title="甲,乙",云海 第2集\n'
-            'https://example.invalid/episode2.m3u8\n',
-            encoding="utf-8-sig",
-        )
-        catalog.add_playlist(str(playlist))
-
-        result = MediaCatalog(self.database).search("云海")
-        self.assertEqual([item.episode for item in result.items], ["第2集", "第10集"])
-        self.assertEqual(result.items[1].address, str(clip))
-        self.assertEqual(result.unavailable_sources, 0)
 
 
 class ProviderTests(unittest.TestCase):
@@ -174,8 +165,6 @@ class ProviderTests(unittest.TestCase):
         show = MediaItem("云海", "", f"{keke_online.BASE_URL}detail/9271.html", "", "online-title")
         with patch.object(keke_online, "public_page", return_value=page):
             info = keke_online.online_details(show)
-            with self.assertRaises(keke_online.OnlineCatalogError):
-                keke_online.episodes_for(show)
 
         self.assertEqual(info.title.name, "云海")
         self.assertEqual(info.title.overview, "这是剧情简介。 第一段 第二段 A & B")
@@ -195,7 +184,7 @@ class ProviderTests(unittest.TestCase):
         show = MediaItem("测试剧", "", f"{base}detail/891.html", "", "online-title")
 
         with patch.object(keke_online, "public_page", return_value=page):
-            episodes = keke_online.episodes_for(show)
+            episodes = keke_online.online_details(show).episodes
 
         self.assertEqual([item.progress_key for item in episodes],
                          ["online:891:episode:1", "online:891:episode:2"])
@@ -388,6 +377,32 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("ad2_0.ts", res.playlist)
         self.assertIn('URI="https://cdn.example/vod/main.key"', res.playlist)
         self.assertIn("https://cdn.example/vod/p2_0.ts", res.playlist)
+
+    def test_hls_adfilter_keeps_implicit_iv_after_removing_segments(self):
+        def playlist(key):
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-MEDIA-SEQUENCE:7", key]
+            for block, (count, duration) in enumerate(((40, 4.0), (5, 3.2), (40, 4.0))):
+                if block:
+                    lines.append("#EXT-X-DISCONTINUITY")
+                for index in range(count):
+                    lines += [f"#EXTINF:{duration},", f"b{block}_{index}.ts"]
+            return "\n".join([*lines, "#EXT-X-ENDLIST"])
+
+        def key_before(result, segment):
+            lines = result.playlist.splitlines()
+            end = next(i for i, line in enumerate(lines) if line.endswith(segment))
+            return next(line for line in reversed(lines[:end]) if line.startswith("#EXT-X-KEY"))
+
+        res = hls_adfilter.filter_m3u8(playlist('#EXT-X-KEY:METHOD=AES-128,URI="k.key"'), "https://cdn.example/v/i.m3u8")
+        self.assertEqual(res.removed_segments, 5)
+        self.assertNotIn("IV=", key_before(res, "b0_39.ts"))
+        # 原始序号 = 7 + 40 + 5
+        self.assertTrue(key_before(res, "b2_0.ts").endswith(f",IV=0x{52:032x}"))
+        self.assertTrue(key_before(res, "b2_39.ts").endswith(f",IV=0x{91:032x}"))
+
+        explicit = '#EXT-X-KEY:METHOD=AES-128,URI="k.key",IV=0x00000000000000000000000000000001'
+        res = hls_adfilter.filter_m3u8(playlist(explicit), "https://cdn.example/v/i.m3u8")
+        self.assertEqual(res.playlist.count("#EXT-X-KEY"), 1)
 
     def test_hls_adfilter_master_playlist_selection_and_audio_rendition_guard(self):
         master = (

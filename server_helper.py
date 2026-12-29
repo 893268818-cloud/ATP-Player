@@ -12,12 +12,12 @@ import sys
 import threading
 import time
 
+from app_log import setup_logging
 from atp_config import DATA
 
 
 def _watch_parent(server) -> None:
     """父进程退出或关闭 stdin 管道后，立即触发本机后端优雅停机。"""
-    initial_ppid = os.getppid()
     try:
         while True:
             chunk = sys.stdin.buffer.read(1)
@@ -26,8 +26,7 @@ def _watch_parent(server) -> None:
     except OSError:
         pass
     finally:
-        if os.getppid() != initial_ppid or True:
-            server.should_exit = True
+        server.should_exit = True
 
 
 def _announce_ready(server, port: int) -> None:
@@ -48,12 +47,7 @@ def main() -> int:
     if not os.environ.get("HLS_TOKEN"):
         os.environ["HLS_TOKEN"] = secrets.token_urlsafe(32)
 
-    logging.basicConfig(
-        filename=DATA / "app.log",
-        level=logging.INFO,
-        encoding="utf-8",
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    setup_logging(DATA)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 

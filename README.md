@@ -1,6 +1,6 @@
 # ATP — 开源跨平台影院级影音播放器（macOS / Apple TV / Android TV / Windows）
 
-简体中文 | [English](README.en.md) · [项目官网](https://893268818-cloud.github.io/ATP-Open/) · [下载最新版本 (v1.5.0)](https://github.com/893268818-cloud/ATP-Open/releases/latest) · [MIT 许可证](LICENSE)
+简体中文 | [English](README.en.md) · [项目官网](https://893268818-cloud.github.io/ATP-Player/) · [下载最新版本 (v1.5.0)](https://github.com/893268818-cloud/ATP-Player/releases/latest) · [MIT 许可证](LICENSE)
 
 **ATP** 是一款免费开源的跨平台影音播放器与个人影院片库客户端，覆盖 **macOS（Apple Silicon 原生 Swift + 内置 `libmpv` 硬解）**、**Apple TV（tvOS 原生 SwiftUI + MPVKit + SMB/NAS）**、**Android TV / Google TV** 与 **Windows**。支持在线片源搜索与聚合播放、局域网 NAS / SMB 本地片库刮削、TMDB 全景影院海报墙、多路清晰度与网速优选、HLS 去插播广告、顶部黑边跑马灯屏蔽、片单收藏与离线下载。
 
@@ -43,18 +43,20 @@
 - **高清晰度 + 高速优先多路侦测**：自动并发解析真实视频分辨率与首包延迟/下载速度，优先起播最清晰、最流畅的线路；多码率片源支持播放栏手动切换画质。
 - **经音频核验的英文原声片源（Android TV）**：针对国内采集站 `vod_lang` 标注混杂的问题，内置经 Whisper 真实音轨抽检核验的英文原声白名单（含《海底小纵队》第九/十一季、《汪汪队立大功》第一/二季及四部电影），屏蔽误标国语回落，并在搜索页提供「海底小纵队 英文」「汪汪队 英文」快捷入口；支持 Internet Archive 英文原版（需可直连或代理网络）。
 - **零跳变高速详情加载**：后端长连接复用 + TMDB 单次合并请求与本地磁盘缓存 + 前端悬停/按下意图预取与影院骨架屏，切换页面与返回首页流畅顺手。
+- **一键收藏与片单管理**：在线片源与本地片库均支持在详情页一键收藏，持久化写入本地 SQLite，通过顶栏独立「我的收藏」海报墙与首页「我的收藏」横排快速找到想看的内容。
+- **测速优选与移动端**：「测速优选」会并行检测最多四条包含同一集的线路，优先播放最先返回可用媒体的线路；手动选线立即生效，桌面播放栏仍可独立开关失败自动换线。Android 手机 / 平板与 iPadOS 可直接连接在线片源，支持搜索、分类、播放、手动换线和自动测速，观看记录保存在当前设备。
 - **Apple TV 家庭 NAS / SMB 影院**：原生支持局域网 SMB/NAS 自动发现（Bonjour + 子网探测）、影视文件自动识别与 TMDB 刮削、MPVKit 硬件直解 MKV/HEVC 多音轨及内嵌中文字体的 ASS/SRT 字幕渲染。
 
 ---
 
 ## macOS 安装与使用
 
-在 [GitHub Releases 最新版本](https://github.com/893268818-cloud/ATP-Open/releases/latest) 下载安装镜像（需要 macOS 14 Sonoma 或更新版本）。
+在 [GitHub Releases 最新版本](https://github.com/893268818-cloud/ATP-Player/releases/latest) 下载安装镜像（需要 macOS 14 Sonoma 或更新版本）。
 
 | Mac 处理器 | 安装镜像 | 说明 |
 | --- | --- | --- |
 | Apple 芯片（M1 / M2 / M3 / M4，推荐） | `ATP-1.5.0-macOS-arm64.dmg`（约 35.6 MB） | 原生 Swift + 系统 `WKWebView` + **内置全套 `libmpv` 解码库**，免装 Homebrew 开箱即播 |
-| Intel 处理器 | 查看 [v1.3.0](https://github.com/893268818-cloud/ATP-Open/releases/tag/v1.3.0) 或按下方步骤从源码构建 | 历史 `x86_64` 镜像 |
+| Intel 处理器 | 查看 [v1.3.0](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0) 或按下方步骤从源码构建 | 历史 `x86_64` 镜像 |
 
 打开 DMG 镜像后将 `ATP.app` 拖入「应用程序」即可直接观看；如需使用离线下载功能，可按需安装下载工具：
 
@@ -65,7 +67,7 @@ brew install aria2 ffmpeg
 > 发布镜像内的 App 使用临时签名，未提交 Apple 公证，首次打开如提示受限，可在「系统设置 → 隐私与安全性」中允许打开。
 
 - **TMDB 影院增强（可选）**：在 `~/Library/Application Support/ATP/settings.json` 中写入 `{"tmdb_api_key": "你的 TMDB v3 Key"}`（或设置环境变量 `ATP_TMDB_API_KEY`），即可启用首页与详情页 16:9 高清背景、透明 ClearLogo、分集 16:9 剧照与演职员头像墙；不配置也可正常使用全部基础功能。
-- **离线下载**：点击顶栏「下载」可粘贴链接，或在详情/播放页下载当前剧集。HTTP/HTTPS 直链与磁力链接由 aria2 下载，HLS 分段视频由 FFmpeg 封装为 MKV，默认保存至 `~/Downloads/ATP`。
+- **离线下载**：点击顶栏「下载」可粘贴链接，或在详情/播放页下载当前剧集。HTTP/HTTPS 直链与磁力链接由 aria2 下载，HLS 分段视频由 FFmpeg 封装为 MKV，默认保存至 `~/Downloads/ATP`（Windows 上是程序旁边的 `下载` 文件夹）。
 - **智能选线与去广告**：播放栏默认开启「自动选线」与「去广告」（支持自动过滤插播广告及顶部黑边跑马灯 GPU 遮罩/裁黑边）；窗口与全屏模式下静置 2.5 秒自动隐藏上下控制栏。
 
 ### macOS 从源码重建
@@ -117,12 +119,18 @@ adb install -r androidTV/app/build/outputs/apk/release/app-release.apk
 
 ---
 
+## Android 手机 / 平板与 iPadOS
+
+移动端可以直接连接在线片源，支持搜索、分类、播放、手动换线和自动测速，观看记录保存在当前设备。Android 和 iPadOS 的工程及构建步骤见[移动端文档](mobile/README.md)。
+
+---
+
 ## Windows、Android 与 iPadOS
 
-- **Windows 安装器（1.3.0）**：联网下载依赖并在本机生成 `ATP.exe`。[下载 Windows 安装器](https://github.com/893268818-cloud/ATP-Open/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Setup.exe)
-- **Android 手机 / 平板（1.3.0）**：[下载 Android APK](https://github.com/893268818-cloud/ATP-Open/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Android.apk)
-- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Open/blob/windows-mobile-1.3.0/mobile/README.md#ipados)
-- 完整发布说明与源码见 [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Open/releases/tag/v1.3.0-windows-mobile)。
+- **Windows 安装器（1.3.0）**：联网下载依赖并在本机生成 `ATP.exe`。[下载 Windows 安装器](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Setup.exe)
+- **Android 手机 / 平板（1.3.0）**：[下载 Android APK](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Android.apk)
+- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Player/blob/windows-mobile-1.3.0/mobile/README.md#ipados)
+- 完整发布说明与源码见 [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0-windows-mobile)。
 
 ### Windows 从源码重建
 
@@ -165,6 +173,20 @@ IINA 擅长本地单文件播放，Infuse 是成熟的商业多端片库播放�
 </details>
 
 ---
+
+### Windows 离线 MSI
+
+在已准备好运行依赖的源码目录中，使用 WiX Toolset 6.0.2 和对应版本的 `WixToolset.UI.wixext` 构建。MSI 安装时一次性解包，并允许选择安装目录。
+
+```powershell
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath build\msi-payload ATP.spec -- --installed
+wix extension add WixToolset.UI.wixext/6.0.2
+$payload = (Resolve-Path build\msi-payload\ATP).Path
+$version = (Get-Content VERSION -Raw).Trim()
+wix build tools\home-installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext `
+    -d "ATPVersion=$version" -bindpath . -bindpath "Payload=$payload" `
+    -bindpath "Runtime=$payload\_internal" -pdbtype none -o "dist\ATP-$version-Windows-x64-Offline.msi"
+```
 
 ## 许可证
 

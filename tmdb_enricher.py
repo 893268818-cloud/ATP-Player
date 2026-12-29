@@ -33,7 +33,7 @@ REQUEST_TIMEOUT = 6
 CACHE_TTL = 7 * 24 * 3600
 MISS_CACHE_TTL = 300
 CACHE_LIMIT = 200
-USER_AGENT = "ATP-Desktop/1.3 (https://github.com/893268818-cloud/ATP-Open)"
+USER_AGENT = "ATP-Desktop/1.3 (https://github.com/893268818-cloud/ATP-Player)"
 
 _CN_SEASONS = (
     ("第十二季", 12), ("第十一季", 11), ("第十季", 10), ("第九季", 9),
@@ -122,8 +122,8 @@ def _load_disk_cache(data_dir: Path | None):
                     _cache[ck] = (exp, payload)
             while len(_cache) > CACHE_LIMIT:
                 _cache.popitem(last=False)
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        log.warning("影片资料缓存无法读取，将重新获取：%s", exc)
 
 
 def _save_disk_cache(data_dir: Path | None):
@@ -142,8 +142,8 @@ def _save_disk_cache(data_dir: Path | None):
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, path)
-    except OSError:
-        pass
+    except OSError as exc:
+        log.warning("影片资料缓存无法保存：%s", exc)
 
 
 def resolve_tmdb_key(data_dir: Path | None = None) -> str:
@@ -158,8 +158,8 @@ def resolve_tmdb_key(data_dir: Path | None = None) -> str:
                     key = str(payload.get("tmdb_api_key") or "").strip()
                     if key:
                         return key
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                log.warning("设置文件无法读取，影片资料暂不可用：%s", exc)
     return ""
 
 
@@ -235,6 +235,24 @@ def _best_clear_logo(images: dict | None) -> str | None:
         ),
     )
     return best.get("file_path")
+
+
+def save_tmdb_key(data_dir: Path, key: str):
+    """写入（空值则移除）TMDB 密钥，保留 settings.json 里的其他设置。"""
+    path = data_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(settings, dict):
+        raise ValueError("settings.json must contain an object")
+    if key:
+        settings["tmdb_api_key"] = key
+    else:
+        settings.pop("tmdb_api_key", None)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    with _cache_lock:  # 旧密钥下的“查不到”不再有效
+        for cache_key in [k for k, (_, payload) in _cache.items() if not payload.get("available")]:
+            del _cache[cache_key]
 
 
 def _is_cert_error(exc: BaseException) -> bool:

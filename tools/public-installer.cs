@@ -6,8 +6,6 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("ATP Setup")]
 [assembly: AssemblyProduct("ATP")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
 
 internal static class Installer
 {
@@ -16,13 +14,17 @@ internal static class Installer
         try
         {
             var local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-            var installation = Path.Combine(local, "ATP-Open", "1.0.0");
+            var installation = Path.Combine(local, "ATP-Player", "1.0.0");
+            // Keep upgrading copies installed before the project was renamed in place.
+            var legacy = Path.Combine(local, "ATP-Open", "1.0.0");
+            if (File.Exists(Path.Combine(legacy, "ATP.exe")))
+                installation = legacy;
             var executable = Path.Combine(installation, "ATP.exe");
             Directory.CreateDirectory(installation);
             using (File.Open(Path.Combine(installation, "setup.lock"), FileMode.OpenOrCreate,
                              FileAccess.ReadWrite, FileShare.None))
             {
-                if (!File.Exists(executable))
+                if (NeedsInstallation(executable))
                     Install(installation);
             }
             Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = installation });
@@ -38,6 +40,17 @@ internal static class Installer
             }
             return 1;
         }
+    }
+
+    private static bool NeedsInstallation(string executable)
+    {
+        if (!File.Exists(executable))
+            return true;
+        var info = FileVersionInfo.GetVersionInfo(executable);
+        if (info.ProductName != "ATP")
+            throw new InvalidDataException("The installation folder already contains a different program.");
+        var installed = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+        return installed < Assembly.GetExecutingAssembly().GetName().Version;
     }
 
     private static void Install(string installation)
