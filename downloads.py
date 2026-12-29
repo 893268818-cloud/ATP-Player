@@ -146,7 +146,7 @@ class DownloadJob(QProcess):
             args = [
                 "-nostdin", "-v", "error", "-xerror", "-progress", "pipe:1", "-nostats", "-n",
                 "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto",
-                "-f", "hls", "-i", self.address, "-map", "0:v:0?", "-map", "0:a:0?",
+                "-f", "hls", "-i", self.address, "-sn",  # 不指定画面，ffmpeg 会选分辨率最高的
                 "-c", "copy", str(self.media),
             ]
             self._status("正在下载 HLS 视频…")
@@ -180,7 +180,9 @@ class DownloadJob(QProcess):
             return
         if code or exit_status != QProcess.ExitStatus.NormalExit:
             log.warning("%s 下载失败，退出码 %s：%s", self.kind, code, without_queries(self.output[-1500:]).strip())
-            self._end("下载失败，链接可能失效、无法访问或格式不受支持。", ok=False)
+            # aria2 用退出码 9 表示空间不足，ffmpeg 只写在输出里
+            full = (self.kind != "hls" and code == 9) or "No space left on device" in self.output
+            self._end("磁盘空间不足，请清理后重试。" if full else "下载失败，链接可能失效、无法访问或格式不受支持。", ok=False)
             return
         try:
             if self.kind == "hls":

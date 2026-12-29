@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Id="app.atp.player.windows" Name="ATP" Manufacturer="ATP"
+  <Package Id="app.atp.player.windows" Name="ATP Player" Manufacturer="ATP"
            Version="$(ATPVersion)" Scope="perUser" Language="2052">
     <MajorUpgrade AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" Schedule="afterInstallInitialize"
-                  DowngradeErrorMessage="已安装更新版本的 ATP。" />
+                  DowngradeErrorMessage="已安装更新版本的 ATP Player。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
     <Icon Id="AtpIcon" SourceFile="server/static/atp.ico" />
     <Property Id="ARPPRODUCTICON" Value="AtpIcon" />
@@ -41,7 +41,7 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="AtpStartMenuFolder" Name="ATP">
         <Component Id="StartMenuShortcut">
-          <Shortcut Id="OpenAtpFromStartMenu" Name="ATP" Target="[#AtpExe]" WorkingDirectory="INSTALLFOLDER" />
+          <Shortcut Id="OpenAtpFromStartMenu" Name="ATP Player" Target="[#AtpExe]" WorkingDirectory="INSTALLFOLDER" />
           <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
           <RegistryValue Root="HKCU" Key="Software\ATP\Msi"
                          Name="StartMenuShortcut" Value="1" Type="integer" KeyPath="yes" />

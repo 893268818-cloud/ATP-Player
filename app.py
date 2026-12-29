@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget,
 )
 
-from atp_config import APP_NAME, DATA, ROOT
+from atp_config import DATA, DISPLAY_NAME, ROOT
 from media_catalog import MediaItem
 from mpv_player import MpvPlayer
 from qt_glass import install_glass_button, install_glass_panel
@@ -159,7 +159,7 @@ class PlayerWindow(QMainWindow):
         self.seek_timer.timeout.connect(self._seek_timed_out)
 
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(DISPLAY_NAME)
         self.resize(1020, 720)
         self.setMinimumSize(660, 460)
         self._build_ui()
@@ -269,7 +269,7 @@ class PlayerWindow(QMainWindow):
         self._save_position()
         self.url = url
         self.resume_key = resume_key or url
-        self.setWindowTitle(f"{title} · {APP_NAME}" if title else APP_NAME)
+        self.setWindowTitle(f"{title} · {DISPLAY_NAME}" if title else DISPLAY_NAME)
         if start_at is not None:
             self.resume_position = start_at
         else:

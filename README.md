@@ -182,7 +182,7 @@ IINA 擅长本地单文件播放，Infuse 是成熟的商业多端片库播放�
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath build\msi-payload ATP.spec -- --installed
 wix extension add WixToolset.UI.wixext/6.0.2
 $payload = (Resolve-Path build\msi-payload\ATP).Path
-$version = (Get-Content VERSION -Raw).Trim()
+$version = (Get-Content VERSION-windows -Raw).Trim()
 wix build tools\home-installer.wxs -arch x64 -culture zh-CN -ext WixToolset.UI.wixext `
     -d "ATPVersion=$version" -bindpath . -bindpath "Payload=$payload" `
     -bindpath "Runtime=$payload\_internal" -pdbtype none -o "dist\ATP-$version-Windows-x64-Offline.msi"

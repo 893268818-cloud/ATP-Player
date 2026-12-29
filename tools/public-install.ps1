@@ -10,7 +10,7 @@ $pythonZip = Join-Path $installPath 'python-3.13.16.zip'
 $pythonSha256 = '95fad176338f1d6a799e45946488063f4aa61764e6cff2f132ddeffbf7a04c34'
 $installedFile = Join-Path $installPath 'ATP.exe'
 $pendingFile = Join-Path $installPath 'ATP.pending.exe'
-$version = (Get-Content -LiteralPath (Join-Path $sourcePath 'VERSION') -Raw).Trim() + '.0'
+$version = (Get-Content -LiteralPath (Join-Path $sourcePath 'VERSION-windows') -Raw).Trim() + '.0'
 
 function Get-ATPVersion([string]$File) {
     if (Test-Path -LiteralPath $File -PathType Leaf) {
@@ -69,10 +69,11 @@ try {
     $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
     $null = New-Item -ItemType Directory -Path $programs -Force
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $programs 'ATP.lnk'))
+    $shortcut = $shell.CreateShortcut((Join-Path $programs 'ATP Player.lnk'))
     $shortcut.TargetPath = $installedFile
     $shortcut.WorkingDirectory = $installPath
     $shortcut.Save()
+    Remove-Item -LiteralPath (Join-Path $programs 'ATP.lnk') -ErrorAction SilentlyContinue  # old shortcut name
 } catch {
     Write-Warning "Could not create a Start menu shortcut. ATP is installed at $installedFile."
 }

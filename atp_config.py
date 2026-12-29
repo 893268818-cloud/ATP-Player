@@ -5,8 +5,11 @@ from pathlib import Path
 from uuid import uuid4
 
 
-APP_NAME = "ATP"
+APP_NAME = "ATP"  # 用于数据目录和任务栏标识，不能改
+DISPLAY_NAME = "ATP Player"
 ROOT = Path(__file__).resolve().parent
+# Windows 单独编号；VERSION 固定给已停更的其他平台
+VERSION = (ROOT / ("VERSION-windows" if sys.platform == "win32" else "VERSION")).read_text(encoding="ascii").strip()
 ICON = ROOT / "server" / "static" / "atp.ico"
 
 
@@ -95,7 +98,7 @@ def create_application():
     if sys.platform == "darwin":
         application.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     application.setApplicationName(APP_NAME)
-    application.setApplicationDisplayName(APP_NAME)
-    application.setApplicationVersion((ROOT / "VERSION").read_text(encoding="ascii").strip())
+    application.setApplicationDisplayName(DISPLAY_NAME)
+    application.setApplicationVersion(VERSION)
     application.setWindowIcon(QIcon(str(ICON)))
     return application

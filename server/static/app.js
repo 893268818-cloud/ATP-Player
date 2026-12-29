@@ -2714,11 +2714,12 @@ function tmdbSettings() {
 async function renderSources() {
   const list = h("div");
   const msg = h("div", { class: "form-msg", role: "status" });
-  const version = h("span", { class: "muted" }, "ATP");
+  const appName = IS_MAC || window.atpMobile ? "ATP" : "ATP Player";
+  const version = h("span", { class: "muted" }, appName);
   const update = h("a", { class: "ghost",
     href: "https://github.com/893268818-cloud/ATP-Player/releases/latest", rel: "noopener noreferrer" }, "查看更新");
   api("/api/health").then((status) => {
-    if (status.version) version.textContent = `ATP ${status.version}`;
+    if (status.version) version.textContent = `${appName} ${status.version}`;
   }).catch(() => {});
   let poll = 0;
   let confirmingRemoveId = null;

@@ -15,6 +15,7 @@ from urllib.request import HTTPCookieProcessor, OpenerDirector, ProxyHandler, bu
 
 import httpx
 
+from app_log import without_queries
 from media_catalog import MediaItem, keyword_terms, normalized
 from search_sort import sort_online_results
 from title_match import HAN_TITLE, compact_title, fuzzy_searchable, fuzzy_title_score
@@ -389,14 +390,14 @@ def public_page(url: str, opener) -> PublicPage:
             break
         except HTTPError as exc:
             exc.close()
-            log.warning("在线片源 HTTP 错误 (%s, 第 %d 次): %s", url, attempt + 1, exc.code)
+            log.warning("在线片源 HTTP 错误 (%s, 第 %d 次): %s", without_queries(url), attempt + 1, exc.code)
             if exc.code == 429:
                 raise OnlineCatalogError("在线片源请求较多，请稍后重试。") from exc
             if attempt >= 1 or exc.code not in {408, 500, 502, 503, 504}:
                 raise OnlineCatalogError("在线片源网页暂时无法访问。") from exc
             time.sleep(RETRY_DELAY)
         except (OSError, HTTPException) as exc:
-            log.warning("在线片源连接异常 (%s, 第 %d 次, direct=%s): %r", url, attempt + 1, used_direct, exc)
+            log.warning("在线片源连接异常 (%s, 第 %d 次, direct=%s): %r", without_queries(url), attempt + 1, used_direct, exc)
             if _is_cert_verification_error(exc):
                 raise OnlineCatalogError("在线片源连接失败，请检查网络后重试。") from exc
             if has_proxy and not used_direct and (_is_connection_refused(exc) or attempt == 1):

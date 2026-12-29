@@ -9,7 +9,7 @@ $installer = Join-Path $releaseDir 'ATP-Setup.exe'
 $assemblyInfo = Join-Path $releaseDir 'SetupVersion.cs'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
-$version = & git -C $sourcePath show "${Revision}:VERSION"
+$version = & git -C $sourcePath show "${Revision}:VERSION-windows"
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not read the ATP release version.' }
 @"
 using System.Reflection;

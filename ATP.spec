@@ -14,7 +14,7 @@ options = parser.parse_args()
 root = Path(SPECPATH)
 static = root / "server" / "static"
 mpv = root / "runtime" / "mpv"
-version_file = root / "VERSION"
+version_file = root / "VERSION-windows"
 version_parts = tuple(int(part) for part in version_file.read_text(encoding="ascii").strip().split(".")) + (0,)
 windows_version = ".".join(map(str, version_parts))
 download_tools = root / "runtime" / "download-tools"

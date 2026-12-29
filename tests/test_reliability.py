@@ -324,6 +324,63 @@ for by_page in (True, False):
     window._online_failed.assert_not_called()
 """)
 
+    def test_interrupted_stream_is_not_marked_as_watched(self):
+        self.check("""
+for url, position, target, early in (
+    ("https://x.test/a.m3u8", 1200, None, True), ("https://x.test/a.m3u8", 2600, None, False),
+    ("https://x.test/a.m3u8", 1200, 2699, False), ("https://x.test/a.m3u8", 2600, 1200, True),
+    ("D:/a.mkv", 1200, None, False),
+):
+    window = Window()
+    window.buffer_switch_timer, window.next_timer, window.placeholder = MagicMock(), MagicMock(), MagicMock()
+    window.playable, window.loading, window.url = True, False, url
+    window.position, window.seek_target, window.duration = position, target, 2700
+    assert window._ended_early() == early, (url, position, target)
+    if early:
+        window._failed, window._write_position, window._report_online = MagicMock(), MagicMock(), MagicMock()
+        window._ended()
+        assert window._failed.call_args.kwargs == {"can_switch": True}
+        window._write_position.assert_not_called()
+        window._report_online.assert_not_called()
+        window.next_timer.start.assert_not_called()
+""")
+
+    def test_repeated_nudges_add_up(self):
+        self.check("""
+window = Window()
+window.playable = window.seekable = True
+window.position, window.duration, window.seek_target = 100, 1000, None
+window.seek_timer, window.player, window._reveal_fullscreen_chrome = MagicMock(), MagicMock(), MagicMock()
+for step in (10, 10, 10, -10):
+    window._nudge(step)
+assert [call.args[0] for call in window.player.seek.call_args_list] == [110, 120, 130, 120]
+""")
+
+    def test_damaged_resume_file_is_kept_and_replaced(self):
+        self.check("""
+import sqlite3
+desktop.QMessageBox = MagicMock()
+desktop.DATABASE.write_bytes(b"garbage" * 900)
+journal = desktop.Path(f"{desktop.DATABASE}-journal")
+journal.write_bytes(b"old")
+desktop.open_resume_store().save("a", 5)
+assert desktop.open_resume_store().position("a") == 5
+kept = list(desktop.DATABASE.parent.glob("progress-damaged-*.sqlite3"))
+assert len(kept) == 1 and kept[0].read_bytes() == b"garbage" * 900
+assert not journal.exists()
+desktop.QMessageBox.warning.assert_called_once()
+
+# 被别的程序锁住不算损坏，不能动文件
+desktop.ResumeStore = MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
+try:
+    desktop.open_resume_store()
+except sqlite3.OperationalError:
+    pass
+else:
+    raise AssertionError
+assert desktop.DATABASE.exists() and len(list(desktop.DATABASE.parent.glob("progress-damaged-*.sqlite3"))) == 1
+""")
+
 
 class DownloadDeliveryTests(unittest.TestCase):
     """磁力下载有多个文件时，要么整套交付，要么什么都不留下。"""
@@ -362,6 +419,17 @@ class DownloadDeliveryTests(unittest.TestCase):
             self.finish()
         self.assertIsNone(self.job.result)
         self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_full_disk_is_named_as_the_reason(self):
+        for kind, code, output, full in (
+            ("file", 9, "", True), ("hls", 1, "av_interleaved_write_frame(): No space left on device", True),
+            ("file", 3, "", False), ("hls", 9, "", False),
+        ):
+            self.job.kind, self.job.output = kind, output
+            self.job.status.reset_mock()
+            with self.assertLogs("hls.downloads", "WARNING"):
+                self.job._finished(code, QProcess.ExitStatus.NormalExit)
+            self.assertEqual("磁盘空间不足" in self.job.status.setText.call_args.args[0], full, (kind, code))
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")

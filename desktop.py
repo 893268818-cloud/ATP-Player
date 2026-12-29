@@ -25,7 +25,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 
 from app_log import setup_logging
-from atp_config import APP_NAME, DATA, create_application
+from atp_config import DATA, DISPLAY_NAME, create_application
 
 DATA.mkdir(parents=True, exist_ok=True)
 TOKEN = secrets.token_urlsafe(32)
@@ -335,7 +335,7 @@ class DesktopWindow(PlayerWindow):
         self.next_timer.setSingleShot(True)
         self.next_timer.timeout.connect(self._play_next)
 
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(DISPLAY_NAME)
         self.resize(1360, 860)
         self.setMinimumSize(1000, 680)
         if sys.platform == "darwin":
@@ -647,7 +647,8 @@ class DesktopWindow(PlayerWindow):
         if self.server.ready:
             self.view.load(QUrl(self.server.base + "/"))
         elif time.monotonic() >= deadline or not self.server.thread.is_alive():
-            QMessageBox.critical(self, APP_NAME, f"片库服务启动失败，详情见 {DATA / 'app.log'}。")
+            log.error("library server is not ready (thread alive: %s)", self.server.thread.is_alive())
+            QMessageBox.critical(self, DISPLAY_NAME, f"片库服务启动失败，详情见 {DATA / 'app.log'}。")
         else:
             QTimer.singleShot(50, self, lambda: self._wait_for_server(deadline))
 
@@ -676,7 +677,7 @@ class DesktopWindow(PlayerWindow):
         except (KeyError, TypeError, ValueError):
             log.warning("bad action: %s", action)
         except ApiError as exc:
-            QMessageBox.warning(self, APP_NAME, str(exc))
+            QMessageBox.warning(self, DISPLAY_NAME, str(exc))
 
     def _handle_window_action(self, action: str):
         if action == "window-drag":
@@ -732,7 +733,7 @@ class DesktopWindow(PlayerWindow):
         is_fs = self.isFullScreen()
         mac_window.set_fullscreen_chrome(self, is_fs)
         if not is_fs:
-            mac_window.set_traffic_lights_visible(self, self.hud_visible or self.stack.currentIndex() != 1)
+            mac_window.set_traffic_lights_visible(self, self.hud_visible or not self._on_player_page())
         if hasattr(self, "traffic_light_spacer"):
             self.traffic_light_spacer.setVisible(not is_fs)
         self._apply_player_margins()
@@ -745,6 +746,8 @@ class DesktopWindow(PlayerWindow):
     def _on_page_loaded(self, ok: bool):
         if ok:
             self._sync_mac_chrome()
+        else:
+            log.warning("library page failed to load")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -837,14 +840,14 @@ class DesktopWindow(PlayerWindow):
         """Play a video passed on the command line without starting the library."""
         path = Path(filename)
         if path.suffix.lower() not in VIDEO_SUFFIXES:
-            QMessageBox.warning(self, APP_NAME, "不支持这个视频文件格式。")
+            QMessageBox.warning(self, DISPLAY_NAME, "不支持这个视频文件格式。")
             return
         try:
             path = path.resolve(strict=True)
             if not path.is_file():
                 raise OSError("Not a file")
         except (OSError, ValueError, RuntimeError):
-            QMessageBox.warning(self, APP_NAME, "找不到这个视频文件，或当前无法读取。")
+            QMessageBox.warning(self, DISPLAY_NAME, "找不到这个视频文件，或当前无法读取。")
             return
 
         self._reset_playback()
@@ -859,7 +862,7 @@ class DesktopWindow(PlayerWindow):
         label = f"{info['name']} · {info['label']}" if info["label"] else info["name"]
         self._show_player(label, info["previous"] is not None, info["next"] is not None)
         self._play(info["address"], label, info["address"])
-        self.setWindowTitle(f"{label} · {APP_NAME}")
+        self.setWindowTitle(f"{label} · {DISPLAY_NAME}")
 
     def play_online_episode(self, line: OnlineLine, index: int, *, details: OnlineDetails | None = None,
                             same_episode: bool = False, probe_backups: bool = False,
@@ -1182,7 +1185,7 @@ class DesktopWindow(PlayerWindow):
     def _start_online_media(self, item: MediaItem, play_url: str):
         self._play(play_url, item.label, item.progress_key or item.address, item.previous_addresses,
                    start_at=self.online_start_at)
-        self.setWindowTitle(f"{item.label} · {APP_NAME}")
+        self.setWindowTitle(f"{item.label} · {DISPLAY_NAME}")
 
     def _online_failed(self, message: str, can_switch: bool = False):
         if self.online_line:
@@ -1399,9 +1402,13 @@ class DesktopWindow(PlayerWindow):
                 return True
         return False
 
+    def _on_player_page(self) -> bool:
+        # 直接打开文件时还没有片库页，不能按页码判断
+        return self.stack.currentWidget() is self.player_page
+
     def _can_auto_hide_chrome(self) -> bool:
         return (
-            self.stack.currentIndex() == 1
+            self._on_player_page()
             and self.playable
             and not self.paused
             and not self.progress.isSliderDown()
@@ -1419,7 +1426,7 @@ class DesktopWindow(PlayerWindow):
         self.controls.setVisible(visible)
         self._apply_player_margins()
         if sys.platform == "darwin" and not self.isFullScreen():
-            mac_window.set_traffic_lights_visible(self, visible or self.stack.currentIndex() != 1)
+            mac_window.set_traffic_lights_visible(self, visible or not self._on_player_page())
         if visible:
             self.surface.unsetCursor()
         else:
@@ -1429,7 +1436,7 @@ class DesktopWindow(PlayerWindow):
 
     def _schedule_chrome_hide(self):
         active_playback = (
-            self.stack.currentIndex() == 1
+            self._on_player_page()
             and self.playable
             and not self.paused
             and not self.progress.isSliderDown()
@@ -1446,7 +1453,7 @@ class DesktopWindow(PlayerWindow):
             self._set_chrome_visible(False)
 
     def _reveal_fullscreen_chrome(self):
-        if self.stack.currentIndex() == 1:
+        if self._on_player_page():
             self._set_chrome_visible(True)
             self._schedule_chrome_hide()
 
@@ -1454,7 +1461,7 @@ class DesktopWindow(PlayerWindow):
         etype = event.type()
         if watched is getattr(self, "player_page", None) and etype == QEvent.Type.Resize:
             self._layout_floating_hud()
-        if self.stack.currentIndex() == 1:
+        if self._on_player_page():
             if etype == QEvent.Type.MouseButtonDblClick and watched in (self.surface, self.placeholder):
                 self._toggle_fullscreen()
                 return True
@@ -1631,7 +1638,7 @@ class DesktopWindow(PlayerWindow):
         self.skip_ads_enabled = bool(enabled)
         self.settings.setValue("online/skip_ads", self.skip_ads_enabled)
         self._sync_skip_ads_button()
-        if (self.stack.currentIndex() == 1 and self.online_line is not None
+        if (self._on_player_page() and self.online_line is not None
                 and self.online_source_url and 0 <= self.online_index < len(self.online_line.episodes)):
             self._remember_online_position()
             self._online_ready(
@@ -1712,7 +1719,7 @@ class DesktopWindow(PlayerWindow):
         self.marquee_detect_timer.start(160)
 
     def _run_marquee_sample(self):
-        if (self.stack.currentIndex() != 1 or not self.playable
+        if (not self._on_player_page() or not self.playable
                 or self.marquee_mode not in {"auto", "auto_crop"}
                 or self.screen.currentWidget() is not self.surface):
             return
@@ -1734,7 +1741,7 @@ class DesktopWindow(PlayerWindow):
         path = Path(self.marquee_capture_dir.name) / "frame.jpg"
         frame = QImage(str(path)) if success else QImage()
         path.unlink(missing_ok=True)
-        if (self.stack.currentIndex() == 1 and self.playable and self.marquee_mode in {"auto", "auto_crop"}
+        if (self._on_player_page() and self.playable and self.marquee_mode in {"auto", "auto_crop"}
                 and not (self.marquee_detection and self.marquee_detection.detected)):
             self._handle_marquee_frame(frame, None)  # 截图只含视频画面，没有窗口黑边
 
@@ -1851,10 +1858,10 @@ class DesktopWindow(PlayerWindow):
             self.auto_line_button.setEnabled(bool(self._backup_episodes()))
             self.fastest_line_button.setEnabled(self.auto_line_button.isEnabled())
         self._set_chrome_visible(True)
-        self.stack.setCurrentIndex(1)
+        self.stack.setCurrentWidget(self.player_page)
         self._layout_floating_hud()
         self._enable_player_shortcuts(True)
-        self.setWindowTitle(f"{label} · {APP_NAME}")
+        self.setWindowTitle(f"{label} · {DISPLAY_NAME}")
         self._schedule_chrome_hide()
 
     def _play_sibling(self, which: str):
@@ -1869,12 +1876,14 @@ class DesktopWindow(PlayerWindow):
                 self.status.setText(str(exc))
 
     def _play_next(self):
-        if self.stack.currentIndex() == 1:
+        if self._on_player_page():
             self._play_sibling("next")
 
     def _nudge(self, seconds: float):
         if self.playable and self.seekable and self.duration > 0:
-            target = min(max(0.0, self.position + seconds), max(0.0, self.duration - 0.5))
+            # 上一次跳转还没到位时接着累加，连按才不会只算一次
+            start = self.position if self.seek_target is None else self.seek_target
+            target = min(max(0.0, start + seconds), max(0.0, self.duration - 0.5))
             self.seek_target = target
             self.seek_timer.start(10_000)
             self.player.seek(target)
@@ -1937,11 +1946,23 @@ class DesktopWindow(PlayerWindow):
             "duration": duration,
         })
 
+    def _ended_early(self) -> bool:
+        """断网时 mpv 会跳过读不到的分片，直接报告播放结束；离片尾还远就不能算看完。"""
+        if self.duration <= 0 or not self.url.startswith(("http://", "https://")):
+            return False
+        reached = self.position if self.seek_target is None else self.seek_target
+        return self.duration - reached > max(10, self.duration * 0.05)
+
     def _ended(self):
         self.buffer_switch_timer.stop()
         if not self.playable:
             return
         duration = self.duration
+        if self._ended_early():
+            self._failed("视频提前中断，进度已保存，请检查网络后重试。", can_switch=True)
+            if not self.loading:  # 没有自动换到别的线路
+                self.placeholder.setText("播放中断")
+            return
         if self.online_line and self.online_details:
             self.checkpoint = 0
             try:
@@ -1995,7 +2016,7 @@ class DesktopWindow(PlayerWindow):
                 self._open_library()
             except (OSError, sqlite3.Error):
                 log.exception("library startup failed")
-                QMessageBox.warning(self, APP_NAME, f"片库服务启动失败，详情见 {DATA / 'app.log'}。")
+                QMessageBox.warning(self, DISPLAY_NAME, f"片库服务启动失败，详情见 {DATA / 'app.log'}。")
                 return
         selection = None
         if self.online_details and self.online_line:
@@ -2017,7 +2038,7 @@ class DesktopWindow(PlayerWindow):
         self.stack.setCurrentIndex(0)
         if sys.platform == "darwin" and not self.isFullScreen():
             mac_window.set_traffic_lights_visible(self, True)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(DISPLAY_NAME)
         self.view.setFocus()
         # 进度写完再刷新，「继续观看」才是最新的；片库正忙时不等，写完后补一次
         if self.reports.flush(0.3):
@@ -2083,17 +2104,35 @@ class DesktopWindow(PlayerWindow):
             shiboken6.delete(self.page)
 
 
+def open_resume_store() -> ResumeStore:
+    """打开续播记录；文件已损坏时改名留存并新建一份，免得程序再也打不开。"""
+    try:
+        return ResumeStore(DATABASE)
+    except sqlite3.DatabaseError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+            raise
+        log.exception("progress database is damaged")
+    kept = DATABASE.with_name(f"{DATABASE.stem}-damaged-{time.strftime('%Y%m%d-%H%M%S')}{DATABASE.suffix}")
+    DATABASE.replace(kept)
+    journal = Path(f"{DATABASE}-journal")
+    if journal.exists():  # 留在原处会被 SQLite 套用到新文件上
+        journal.replace(f"{kept}-journal")
+    store = ResumeStore(DATABASE)
+    QMessageBox.warning(None, DISPLAY_NAME, f"续播记录文件已损坏，已新建一份，之前的续播位置可能丢失。\n损坏的文件保留在：{kept}")
+    return store
+
+
 def main(filename: str | None = None):
     application = create_application()
     if sys.platform == "win32":
         application.setFont(QFont("Microsoft YaHei UI", 10))
     application.setStyleSheet(DESKTOP_STYLE)
     try:
-        store = ResumeStore(DATABASE)
+        store = open_resume_store()
         server = None if filename else EmbeddedServer()
     except (OSError, sqlite3.Error):
         log.exception("startup failed")
-        QMessageBox.critical(None, APP_NAME, "无法初始化本地数据，请检查数据目录的写入权限。")
+        QMessageBox.critical(None, DISPLAY_NAME, "无法初始化本地数据，请检查数据目录的写入权限。")
         return 1
     if server is not None:
         server.start()

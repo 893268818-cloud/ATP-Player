@@ -99,6 +99,8 @@ class MpvPlayer(QObject):
             self.loaded_entry = None
             env = QProcessEnvironment.systemEnvironment()
             env.insert("MPV_HOME", os.fspath(self.executable.parent))
+            # 去广告后的清单由本机服务提供，不能交给代理
+            env.insert("no_proxy", ",".join(filter(None, (env.value("no_proxy"), "127.0.0.1"))))
             self.process.setProcessEnvironment(env)
             self.process.setProgram(os.fspath(self.executable))
             self.process.setWorkingDirectory(os.fspath(self.executable.parent))
@@ -333,7 +335,7 @@ class MpvPlayer(QObject):
     def _process_finished(self, code=0, *_):
         if not self.closing:
             self.socket.abort()
-            self._fail("播放器已退出，点击播放可重新启动。", reason=f"退出码 {code}")
+            self._fail("播放器意外退出，请重新打开这个视频。", reason=f"退出码 {code}")
 
     def _fail(self, message: str, *, can_switch: bool = False, reason=None):
         if not self.closing:

@@ -7,7 +7,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from app import ROOT, PlayerWindow
 from atp_config import create_application
@@ -54,7 +54,10 @@ def wait_for(window, predicate, action, *, timeout=25):
                 f"{action} timed out: {window.status.text()} "
                 f"(position {window.position:.2f}, duration {window.duration:.2f})"
             )
-        QTest.qWait(50)
+        # QTest.qWait 会占住 Python 全局锁，拖慢同进程的本机服务；事件循环不会
+        pause = QEventLoop()
+        QTimer.singleShot(50, pause.quit)
+        pause.exec()
 
 
 @contextmanager

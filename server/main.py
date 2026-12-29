@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from atp_config import VERSION
 import hls_adfilter
 from keke_online import (
     BASE_URL, OnlineCatalogError, OnlineDetails, cached_online_titles, cached_trending_titles,
@@ -47,7 +48,6 @@ from .relay import Relay
 from .search import SearchEngine, SearchKind
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 STATIC = Path(__file__).resolve().parent / "static"
 DATA = Path(os.environ.get("HLS_DATA_DIR", ROOT / "data"))
 TOKEN = os.environ.get("HLS_TOKEN", "")
