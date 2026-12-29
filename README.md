@@ -129,7 +129,7 @@ adb install -r androidTV/app/build/outputs/apk/release/app-release.apk
 
 - **Windows 安装器（1.3.0）**：联网下载依赖并在本机生成 `ATP.exe`。[下载 Windows 安装器](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Setup.exe)
 - **Android 手机 / 平板（1.3.0）**：[下载 Android APK](https://github.com/893268818-cloud/ATP-Player/releases/download/v1.3.0-windows-mobile/ATP-1.3.0-Android.apk)
-- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Player/blob/windows-mobile-1.3.0/mobile/README.md#ipados)
+- **iPadOS（1.3.0）**：提供 Xcode 工程与构建说明（安装到实体 iPad 需要 Apple 签名）。[iPadOS 工程与构建说明](https://github.com/893268818-cloud/ATP-Player/blob/main/mobile/README.md#ipados)
 - 完整发布说明与源码见 [v1.3.0-windows-mobile](https://github.com/893268818-cloud/ATP-Player/releases/tag/v1.3.0-windows-mobile)。
 
 ### Windows 从源码重建
