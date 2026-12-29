@@ -185,6 +185,104 @@ class CrashLogTest(unittest.TestCase):
             self.assertTrue(os.path.getsize(path.with_name("app.log.old")) > app_log.LOG_LIMIT)
 
 
+class DesktopLogicTests(unittest.TestCase):
+    """导入 desktop 会建数据目录、装日志，所以放到单独的进程里，数据目录用临时的。"""
+
+    SETUP = """
+import inspect
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+import desktop, stream_prober
+
+class Window:
+    pass
+for name, item in vars(desktop.DesktopWindow).items():
+    if inspect.isfunction(item) and name != "__init__":
+        setattr(Window, name, item)
+"""
+
+    def check(self, code: str):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", self.SETUP + code], cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=60, env={**os.environ, "ATP_DATA_DIR": directory})
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+
+    def test_volume_keys(self):
+        self.check("""
+for volume, muted, delta, expected in (
+    (50, False, 5, (55, False)), (50, False, -5, (45, False)), (98, False, 5, (100, False)),
+    (3, False, -5, (0, True)), (0, True, 5, (5, False)), (40, True, 5, (45, False)), (40, True, -5, (35, False)),
+):
+    window = Window()
+    window.volume, window.muted = volume, muted
+    window.settings, window.player = MagicMock(), MagicMock()
+    window._sync_volume_ui = MagicMock()
+    window._reveal_fullscreen_chrome = MagicMock()
+    window._step_volume(delta)
+    assert (window.volume, window.muted) == expected, (volume, muted, delta, window.volume, window.muted)
+    assert [call.args for call in window.settings.setValue.call_args_list] == [
+        ("player/volume", expected[0]), ("player/muted", expected[1])]
+    window.player.set_volume.assert_called_once_with(expected[0])
+    window.player.set_mute.assert_called_once_with(expected[1])
+    window._sync_volume_ui.assert_called_once_with()
+    window._reveal_fullscreen_chrome.assert_called_once_with()
+""")
+
+    def test_probe_finishes_once_and_keeps_the_right_reason(self):
+        self.check("""
+def start(pages=(), streams=0):
+    window = Window()
+    window.probe_generation, window.probe_inflight_streams = 7, streams
+    window.online_probes = {page: (SimpleNamespace(id=str(index), name=str(index)), 0) for index, page in enumerate(pages)}
+    window.line_probe_history, window.line_health, window.probe_results = {}, {}, {}
+    window.online_tried_lines, window.online_probe_failure = set(), None
+    window._commit_best_probe, window._online_failed = MagicMock(), MagicMock()
+    return window
+
+line = SimpleNamespace(id="stream", name="stream")
+def broken(reason):
+    return stream_prober.failed_probe("https://example.com/a.m3u8", reason)
+
+# 解析失败：能换线的原因会顶替不能换线的，之后不再变
+one, two, three = MagicMock(), MagicMock(), MagicMock()
+window = start((one, two, three))
+window._probe_failed(one, "first", False)
+window._probe_failed(two, "second", True)
+window._online_failed.assert_not_called()
+window._probe_failed(three, "third", True)
+window._online_failed.assert_called_once_with("second", True)
+window._commit_best_probe.assert_not_called()
+
+# 流失败：只记第一个原因，不顶替
+window = start((one,), streams=1)
+window._probe_failed(one, "page", False)
+window._online_failed.assert_not_called()
+window._on_stream_probed(7, line, 0, broken("stream"))
+window._online_failed.assert_called_once_with("page", False)
+
+# 还有页面没解析完就不收尾；过期的结果不理会
+window = start((one,), streams=1)
+window._on_stream_probed(6, line, 0, broken("old"))
+assert window.probe_inflight_streams == 1 and window.online_probe_failure is None
+window._on_stream_probed(7, line, 0, broken(""))
+window._online_failed.assert_not_called()
+window._probe_failed(one, "page", True)
+window._online_failed.assert_called_once_with("该线路流媒体不可用。", True)
+
+# 有能用的线路就提交它
+for by_page in (True, False):
+    window = start((one,)) if by_page else start(streams=1)
+    window.probe_results = {"good": object()}
+    if by_page:
+        window._probe_failed(one, "page", True)
+    else:
+        window._on_stream_probed(7, line, 0, broken("stream"))
+    window._commit_best_probe.assert_called_once_with()
+    window._online_failed.assert_not_called()
+""")
+
+
 class DownloadDeliveryTests(unittest.TestCase):
     """磁力下载有多个文件时，要么整套交付，要么什么都不留下。"""
 

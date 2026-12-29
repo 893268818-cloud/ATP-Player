@@ -175,7 +175,6 @@ class PlayerWindow(QMainWindow):
     def _build_ui(self):
         main = QWidget()
         main.setObjectName("main")
-        self.main_widget = main
         layout = QVBoxLayout(main)
         layout.setContentsMargins(20, 14, 20, 16)
         layout.setSpacing(12)
@@ -207,7 +206,6 @@ class PlayerWindow(QMainWindow):
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(16, 11, 16, 11)
         controls_layout.setSpacing(8)
-        self.controls_layout = controls_layout
 
         progress_row = QHBoxLayout()
         progress_row.setSpacing(14)

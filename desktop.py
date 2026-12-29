@@ -1032,6 +1032,10 @@ class DesktopWindow(PlayerWindow):
         self.online_tried_lines.add(line.id)
         if self.online_probe_failure is None:
             self.online_probe_failure = (result.error or "该线路流媒体不可用。", True)
+        self._finish_failed_probes()
+
+    def _finish_failed_probes(self):
+        """有线路失败后：还有没测完的就继续等，都测完了就用已有的最好结果，一条能用的都没有才报失败。"""
         if not self.online_probes and self.probe_inflight_streams == 0:
             if self.probe_results:
                 self._commit_best_probe()
@@ -1074,11 +1078,7 @@ class DesktopWindow(PlayerWindow):
         self._record_line_health(choice[0].name, ok=False)
         if self.online_probe_failure is None or can_switch and not self.online_probe_failure[1]:
             self.online_probe_failure = (message, can_switch)
-        if not self.online_probes and self.probe_inflight_streams == 0:
-            if self.probe_results:
-                self._commit_best_probe()
-            else:
-                self._online_failed(*self.online_probe_failure)
+        self._finish_failed_probes()
 
     def _online_ready(
         self,
@@ -1289,16 +1289,7 @@ class DesktopWindow(PlayerWindow):
         self._sync_volume_ui()
 
     def _step_volume(self, delta: int):
-        if self.muted and delta > 0:
-            self.muted = False
-        target = max(0, min(100, self.volume + delta))
-        self.volume = target
-        self.muted = target == 0
-        self.settings.setValue("player/volume", self.volume)
-        self.settings.setValue("player/muted", self.muted)
-        self.player.set_volume(self.volume)
-        self.player.set_mute(self.muted)
-        self._sync_volume_ui()
+        self._on_volume_slider(self.volume + delta)
         self._reveal_fullscreen_chrome()
 
     def _toggle_mute(self):
