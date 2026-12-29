@@ -250,6 +250,7 @@ class DesktopWindow(PlayerWindow):
         self.view = None
         self.downloads = None
         self.download_resolver = None
+        self.session_ending = False
         self.episode = None
         self.online_details: OnlineDetails | None = None
         self.online_line: OnlineLine | None = None
@@ -387,6 +388,7 @@ class DesktopWindow(PlayerWindow):
         self._build_shortcuts()
         if app := QCoreApplication.instance():
             app.installEventFilter(self)
+            app.commitDataRequest.connect(self._session_ending)
         if server is not None:
             self._open_library()
 
@@ -2078,7 +2080,25 @@ class DesktopWindow(PlayerWindow):
                     QTimer.singleShot(delay, self._layout_floating_hud)
             self._schedule_chrome_hide()
 
+    def _session_ending(self, _manager):
+        self.session_ending = True  # 关机或注销时不弹提示，免得拖住系统
+
+    def _keep_downloading(self) -> bool:
+        """有下载在跑时先问一句，返回 True 表示不退出。"""
+        if self.session_ending or self.downloads is None or not any(job.working for job in self.downloads.jobs):
+            return False
+        box = QMessageBox(QMessageBox.Icon.Warning, DISPLAY_NAME, "还有下载没完成，现在退出会丢掉没下完的文件。", parent=self)
+        leave = box.addButton("仍要退出", QMessageBox.ButtonRole.DestructiveRole)
+        stay = box.addButton("继续下载", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(stay)
+        box.setEscapeButton(stay)
+        box.exec()
+        return box.clickedButton() is not leave
+
     def closeEvent(self, event):
+        if self._keep_downloading():
+            event.ignore()
+            return
         self.next_timer.stop()
         self.line_speed.cancel()
         self.prepare_timer.stop()

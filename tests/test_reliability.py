@@ -356,6 +356,44 @@ for step in (10, 10, 10, -10):
 assert [call.args[0] for call in window.player.seek.call_args_list] == [110, 120, 130, 120]
 """)
 
+    def test_closing_asks_only_while_downloading(self):
+        self.check("""
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox
+app = QApplication([])
+asked = []
+def answer(text):
+    box = app.activeModalWidget()
+    assert isinstance(box, QMessageBox) and box.defaultButton().text() == "继续下载"
+    asked.append(text)
+    box.reject() if text == "Esc" else next(b for b in box.buttons() if b.text() == text).click()
+
+def close(window, text=None):
+    if text:
+        QTimer.singleShot(50, lambda: answer(text))
+    return window.close()
+
+for working, session_ending, text, closes in (
+    (None, False, None, True), (False, False, None, True), (True, True, None, True),
+    (True, False, "继续下载", False), (True, False, "Esc", False), (True, False, "仍要退出", True),
+):
+    window = desktop.DesktopWindow(MagicMock())
+    window.session_ending = session_ending
+    window.next_timer.start(60_000)
+    job = SimpleNamespace(working=working, cancel=MagicMock(), waitForFinished=MagicMock())
+    if working is not None:
+        window.downloads = SimpleNamespace(jobs=[job], shutdown=MagicMock())
+    before = len(asked)
+    assert close(window, text) == closes, (working, session_ending, text)
+    assert len(asked) - before == (text is not None)
+    assert window.next_timer.isActive() != closes  # 选不退出时什么都不能动
+    if working is not None:
+        assert window.downloads.shutdown.called == closes
+    if not closes:
+        window.downloads = None
+        window.close()
+""")
+
     def test_damaged_resume_file_is_kept_and_replaced(self):
         self.check("""
 import sqlite3
