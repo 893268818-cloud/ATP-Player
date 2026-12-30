@@ -24,6 +24,7 @@ final class ContinueCardView extends LinearLayout {
     private final Images images;
     private final Squircle.ClipFrame artFrame;
     private final ImageView artImage;
+    private final TextView fallbackTitle;
     private final TextView remainBadge;
     private final View playBadge;
     private final FrameLayout progressHost;
@@ -50,12 +51,19 @@ final class ContinueCardView extends LinearLayout {
         setClipToPadding(false);
         setLayoutParams(new ViewGroup.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        artFrame = new Squircle.ClipFrame(ui.context(), ui.dpf(12f));
-        artFrame.setBackground(ui.squircleOutline(TvUi.SURFACE, 0x20FFFFFF, 1f, 12f));
+        artFrame = new Squircle.ClipFrame(ui.context(), ui.dpf(TvUi.RADIUS_CARD));
+        artFrame.setBackground(ui.squircle(TvUi.SURFACE, TvUi.RADIUS_CARD));
 
         artImage = new ImageView(ui.context());
         artImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         artFrame.addView(artImage, new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
+
+        fallbackTitle = ui.text("", 12f, TvUi.SUBTLE, true);
+        fallbackTitle.setGravity(Gravity.CENTER);
+        fallbackTitle.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        fallbackTitle.setMaxLines(2);
+        fallbackTitle.setEllipsize(TextUtils.TruncateAt.END);
+        artFrame.addView(fallbackTitle, new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
 
         // 底部柔和暗幕
         View bottomScrim = new View(ui.context());
@@ -64,18 +72,18 @@ final class ContinueCardView extends LinearLayout {
                 new int[]{0x00000000, 0x3808090A, 0xCC08090A}));
         artFrame.addView(bottomScrim, new FrameLayout.LayoutParams(TvUi.MATCH, Math.round(heightPx * 0.58f), Gravity.BOTTOM));
 
-        // 中央纯正圆磨砂播放徽标（严格纯圆）
+        // 中央纯正圆磨砂播放徽标（严格纯圆、无多余边框）
         TextView playIcon = ui.text("▶", 13f, TvUi.INK, true);
         playIcon.setGravity(Gravity.CENTER);
         playIcon.setPadding(ui.dp(2), 0, 0, 0);
-        playIcon.setBackground(ui.circle(0x990D1016, 0x66FFFFFF, 1f));
+        playIcon.setBackground(ui.circle(0xA60D1119, Color.TRANSPARENT, 0f));
         playBadge = playIcon;
         artFrame.addView(playIcon, new FrameLayout.LayoutParams(ui.dp(34), ui.dp(34), Gravity.CENTER));
 
         // 右上角剩余时间胶囊
         remainBadge = ui.text("", 9.5f, TvUi.INK, true);
         remainBadge.setPadding(ui.dp(7), ui.dp(2.5f), ui.dp(7), ui.dp(2.5f));
-        remainBadge.setBackground(ui.squircle(0xCC0D0F14, 7f));
+        remainBadge.setBackground(ui.squircle(0xCC0D0F14, TvUi.RADIUS_BADGE));
         remainBadge.setVisibility(GONE);
         FrameLayout.LayoutParams remLp = new FrameLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP, Gravity.TOP | Gravity.END);
         remLp.setMargins(0, ui.dp(7), ui.dp(7), 0);
@@ -89,7 +97,7 @@ final class ContinueCardView extends LinearLayout {
 
         // 焦点亮白连续曲率描边
         focusRing = new View(ui.context());
-        focusRing.setBackground(ui.squircleOutline(Color.TRANSPARENT, TvUi.FOCUS_BG, 2.5f, 12f));
+        focusRing.setBackground(ui.squircleOutline(Color.TRANSPARENT, TvUi.FOCUS_RING, 2.5f, TvUi.RADIUS_CARD));
         focusRing.setAlpha(0f);
         artFrame.addView(focusRing, new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
 
@@ -109,21 +117,36 @@ final class ContinueCardView extends LinearLayout {
 
         setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) FocusSound.playTick();
-            artFrame.animate()
-                    .scaleX(hasFocus ? 1.055f : 1f)
-                    .scaleY(hasFocus ? 1.055f : 1f)
-                    .setDuration(150)
-                    .setInterpolator(TvUi.EASE)
-                    .start();
+            if (ui.reduceMotion()) {
+                artFrame.animate().cancel();
+                artFrame.setScaleX(1f);
+                artFrame.setScaleY(1f);
+                focusRing.animate().cancel();
+                focusRing.setAlpha(hasFocus ? 1f : 0f);
+                playBadge.animate().cancel();
+                playBadge.setScaleX(1f);
+                playBadge.setScaleY(1f);
+                titleView.animate().cancel();
+                titleView.setTranslationY(0f);
+                hintView.animate().cancel();
+                hintView.setTranslationY(0f);
+            } else {
+                artFrame.animate()
+                        .scaleX(hasFocus ? 1.055f : 1f)
+                        .scaleY(hasFocus ? 1.055f : 1f)
+                        .setDuration(150)
+                        .setInterpolator(TvUi.EASE)
+                        .start();
+                focusRing.animate().alpha(hasFocus ? 1f : 0f).setDuration(130).start();
+                playBadge.animate()
+                        .scaleX(hasFocus ? 1.12f : 1f)
+                        .scaleY(hasFocus ? 1.12f : 1f)
+                        .setDuration(150)
+                        .start();
+                titleView.animate().translationY(hasFocus ? ui.dpf(3f) : 0f).setDuration(150).start();
+                hintView.animate().translationY(hasFocus ? ui.dpf(3f) : 0f).setDuration(150).start();
+            }
             artFrame.setElevation(hasFocus ? ui.dpf(14f) : 0f);
-            focusRing.animate().alpha(hasFocus ? 1f : 0f).setDuration(130).start();
-            playBadge.animate()
-                    .scaleX(hasFocus ? 1.12f : 1f)
-                    .scaleY(hasFocus ? 1.12f : 1f)
-                    .setDuration(150)
-                    .start();
-            titleView.animate().translationY(hasFocus ? ui.dpf(3f) : 0f).setDuration(150).start();
-            hintView.animate().translationY(hasFocus ? ui.dpf(3f) : 0f).setDuration(150).start();
             titleView.setTextColor(hasFocus ? TvUi.INK : TvUi.INK_SOFT);
             setZ(hasFocus ? ui.dpf(6f) : 0f);
         });
@@ -150,12 +173,31 @@ final class ContinueCardView extends LinearLayout {
 
     void bind(PlaybackHistory.Entry entry, String artworkUrl,
               Consumer<PlaybackHistory.Entry> onOpen, Consumer<PlaybackHistory.Entry> onLongPress) {
+        bind(entry, artworkUrl, entry.title().poster(), onOpen, onLongPress);
+    }
+
+    void bind(PlaybackHistory.Entry entry, String artworkUrl, String fallbackUrl,
+              Consumer<PlaybackHistory.Entry> onOpen, Consumer<PlaybackHistory.Entry> onLongPress) {
+        bind(entry, artworkUrl, fallbackUrl, "", onOpen, onLongPress);
+    }
+
+    void bind(PlaybackHistory.Entry entry, String artworkUrl, String fallbackUrl, String seasonLabel,
+              Consumer<PlaybackHistory.Entry> onOpen, Consumer<PlaybackHistory.Entry> onLongPress) {
+        boolean sameTitle = this.bound != null && this.bound.title().id() == entry.title().id();
         this.bound = entry;
         this.onOpen = onOpen;
         this.onLongPress = onLongPress;
 
-        titleView.setText(entry.title().name());
-        hintView.setText(entry.resumeHint());
+        String rawTitle = entry.title().name();
+        titleView.setText(rawTitle);
+        fallbackTitle.setText(rawTitle);
+        String hint = entry.resumeHint();
+        if (seasonLabel != null && !seasonLabel.isEmpty()
+                && OnlineMetadataEnricher.parseSeasonNumber(rawTitle) == 0
+                && !hint.contains(seasonLabel)) {
+            hint = seasonLabel + " · " + hint;
+        }
+        hintView.setText(hint);
 
         String remain = entry.remainingPill();
         if (!remain.isEmpty()) {
@@ -173,7 +215,22 @@ final class ContinueCardView extends LinearLayout {
             progressHost.setVisibility(GONE);
         }
 
-        String targetArt = (artworkUrl != null && !artworkUrl.isEmpty()) ? artworkUrl : entry.title().poster();
-        images.loadStill(artImage, targetArt, null);
+        String primaryArt = (artworkUrl != null && !artworkUrl.isEmpty()) ? artworkUrl : fallbackUrl;
+        String secondaryArt = (fallbackUrl != null && !fallbackUrl.isEmpty() && !fallbackUrl.equals(primaryArt))
+                ? fallbackUrl : null;
+        if (primaryArt != null && !primaryArt.isEmpty()) {
+            boolean keepCurrent = sameTitle && artImage.getDrawable() != null;
+            if (!keepCurrent) {
+                fallbackTitle.setVisibility(VISIBLE);
+            }
+            images.loadStillWithFallback(artImage, primaryArt, secondaryArt, keepCurrent,
+                    () -> fallbackTitle.setVisibility(GONE));
+        } else {
+            artImage.setTag(null);
+            artImage.setImageDrawable(null);
+            fallbackTitle.setVisibility(VISIBLE);
+        }
+        setContentDescription("继续播放 " + entry.title().name() + "，" + hint
+                + (remain.isEmpty() ? "" : "，" + remain));
     }
 }

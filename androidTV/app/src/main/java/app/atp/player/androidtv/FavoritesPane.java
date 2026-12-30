@@ -25,7 +25,7 @@ final class FavoritesPane {
     private final TextView emptyView;
     private final PosterGrid grid;
 
-    FavoritesPane(TvUi ui, Images images, FavoritesStore favorites,
+    FavoritesPane(TvUi ui, Images images, FavoritesStore favorites, OnlineMetadataEnricher enricher,
                   Consumer<Catalog.Title> onOpen, Runnable onChanged) {
         this.ui = ui;
         this.favorites = favorites;
@@ -33,14 +33,16 @@ final class FavoritesPane {
         this.onChanged = onChanged;
 
         root = ui.column();
-        root.setPadding(ui.dp(32), ui.dp(8), ui.dp(32), 0);
+        // 对齐 PosterGrid 10dp 焦点留白，使“我的收藏”与首列海报共线于 32dp
+        root.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0);
 
         LinearLayout header = ui.row();
+        header.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         header.addView(ui.text("我的收藏", 20f, TvUi.INK, true));
         ui.hgap(header, 10);
         countPill = ui.text("0 部", 11.5f, TvUi.MUTED, true);
         countPill.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3));
-        countPill.setBackground(ui.squircleOutline(0x1EFFFFFF, 0x2AFFFFFF, 1f, 10f));
+        countPill.setBackground(ui.squircle(0x1CFFFFFF, TvUi.RADIUS_BADGE));
         header.addView(countPill);
 
         View spacer = new View(ui.context());
@@ -72,6 +74,9 @@ final class FavoritesPane {
 
         grid = new PosterGrid(ui, images, 6, 130, onOpen, null);
         grid.setFavoriteChecker(t -> true);
+        grid.attachMetadataEnricher(enricher);
+        grid.setSeasonLabelProvider(t -> DetailPane.resolveSeasonBadgeText(
+                t.name(), enricher != null ? enricher.peekCache(t.id()) : null));
         grid.setOnLongPress(title -> ui.actionMenuDialog(title.name(), List.of(
                 new TvUi.DialogAction("查看详情", false, () -> onOpen.accept(title)),
                 new TvUi.DialogAction("取消收藏", true, () -> {
@@ -98,5 +103,9 @@ final class FavoritesPane {
 
     boolean focusContent() {
         return !grid.isEmpty() && grid.focusFirst();
+    }
+
+    boolean focusTitle(long titleId) {
+        return grid.focusTitle(titleId);
     }
 }

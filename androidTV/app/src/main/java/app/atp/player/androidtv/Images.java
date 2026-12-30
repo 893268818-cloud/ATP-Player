@@ -47,9 +47,11 @@ final class Images {
     private final LruCache<String, Bitmap> cache;
     private final File diskDir;
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<Consumer<Bitmap>>> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> urlDownloadLocks = new ConcurrentHashMap<>();
+    private final java.util.Set<String> landscapeVerifiedUrls = ConcurrentHashMap.newKeySet();
 
     Images(Context context) {
-        this.pool = Executors.newFixedThreadPool(6);
+        this.pool = Executors.newFixedThreadPool(8);
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(24 * 1024, Math.min(64 * 1024, maxKb / 5));
         this.cache = new LruCache<>(cacheKb) {
@@ -76,6 +78,12 @@ final class Images {
         load(view, url, null, 360, 540, false, false, false, onLoaded);
     }
 
+    /** 后台静默预热频道首排海报进磁盘与内存 LRU 缓存，切入频道 tab 时首帧即现。 */
+    void preloadPoster(String url) {
+        if (url == null || url.isEmpty()) return;
+        fetchOrJoin(url, 360, 540, false, bmp -> {});
+    }
+
     void loadPosterWithFallback(ImageView view, String url, String fallbackUrl, Runnable onLoaded) {
         load(view, url, fallbackUrl, 360, 540, false, false, false, onLoaded);
     }
@@ -92,17 +100,135 @@ final class Images {
         load(view, url, null, 180, 180, false, false, false, onLoaded);
     }
 
+    private static final int LOGO_MAX_W = 960;
+    private static final int LOGO_MAX_H = 340;
+
     void loadLogo(ImageView view, String url, Runnable onLoaded) {
-        load(view, url, null, 720, 260, false, false, false, onLoaded);
+        load(view, url, null, LOGO_MAX_W, LOGO_MAX_H, false, false, false, true, onLoaded);
     }
 
-    /** 加载全幅背景图：支持备用图自动回退 + 保留当前图避免升级黑屏 + 顶部偏重居中裁切。 */
+    /**
+     * 加载裁剪透明留白后的 ClearLogo，并按真实宽高比精确缩放到 [maxW, maxH] 内，
+     * 彻底规避 Android ImageView.setAdjustViewBounds(true) 强制改回 FIT_CENTER 导致的 Logo 偏右漂移与偏小问题。
+     */
+    void loadLogoFitted(ImageView view, String url, int maxW, int maxH, Runnable onLoaded) {
+        if (url == null || url.isEmpty()) {
+            view.setTag(null);
+            view.setImageDrawable(null);
+            return;
+        }
+        String cacheKey = url + "@" + LOGO_MAX_W + "x" + LOGO_MAX_H + ":trim";
+        Bitmap cached = cache.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) {
+            view.setTag(cacheKey);
+            applyFittedLogo(view, cached, maxW, maxH);
+            if (onLoaded != null) onLoaded.run();
+            return;
+        }
+        view.setTag(cacheKey);
+        view.setImageDrawable(null);
+        fetchOrJoin(url, LOGO_MAX_W, LOGO_MAX_H, true, bmp -> {
+            if (bmp == null) return;
+            main.post(() -> {
+                if (!cacheKey.equals(view.getTag())) return;
+                applyFittedLogo(view, bmp, maxW, maxH);
+                if (onLoaded != null) onLoaded.run();
+            });
+        });
+    }
+
+    private static void applyFittedLogo(ImageView view, Bitmap bmp, int maxW, int maxH) {
+        int bw = Math.max(1, bmp.getWidth());
+        int bh = Math.max(1, bmp.getHeight());
+        float scale = Math.min((float) maxW / bw, (float) maxH / bh);
+        int tw = Math.max(1, Math.round(bw * scale));
+        int th = Math.max(1, Math.round(bh * scale));
+        android.view.ViewGroup.LayoutParams lp = view.getLayoutParams();
+        if (lp != null && (lp.width != tw || lp.height != th)) {
+            lp.width = tw;
+            lp.height = th;
+            view.setLayoutParams(lp);
+        }
+        view.setScaleType(ImageView.ScaleType.FIT_XY);
+        view.animate().cancel();
+        view.setAlpha(1f);
+        view.setImageBitmap(bmp);
+    }
+
+    /** 校验解码图片是否符合全幅高清横幅大图标准（宽度 ≥ 500px 且宽高比 ≥ 1.25），防止 2:3 竖版海报或极低分辨率缩略图直接硬拉伸上大屏。 */
+    static boolean isLandscapeBackdrop(int width, int height) {
+        return width >= 500 && height > 0 && ((float) width / (float) height) >= 1.25f;
+    }
+
+    /** 严格预解码并校验横幅大图：仅当真实下载解码后的位图满足高清横屏比例（isLandscapeBackdrop）时才返回 true，供首页聚光灯硬把关。 */
+    boolean preloadLandscapeBackdrop(String url, long timeoutMs) {
+        if (url == null || url.trim().isEmpty()) return false;
+        String cleanUrl = url.trim();
+        String key = cleanUrl + "@1280x720:bg";
+        Bitmap hit = cache.get(key);
+        if (hit != null && !hit.isRecycled()) {
+            return landscapeVerifiedUrls.contains(cleanUrl);
+        }
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final boolean[] ok = {false};
+        fetchOrJoin(cleanUrl, 1280, 720, false, true, bmp -> {
+            ok[0] = (bmp != null && !bmp.isRecycled()) && landscapeVerifiedUrls.contains(cleanUrl);
+            latch.countDown();
+        });
+        try {
+            latch.await(Math.max(150L, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    /** 后台同步预解码横幅背景到内存 LRU 缓存，确保首页/详情页揭示首帧即 0ms 呈现，零闪烁切换。 */
+    boolean preloadBackdrop(String url, String fallbackUrl, long timeoutMs) {
+        String primary = (url != null && !url.isEmpty()) ? url : fallbackUrl;
+        if (primary == null || primary.isEmpty()) return false;
+        if (preloadSingle(primary, 1280, 720, false, true, timeoutMs)) return true;
+        if (fallbackUrl != null && !fallbackUrl.isEmpty() && !fallbackUrl.equals(primary)) {
+            return preloadSingle(fallbackUrl, 1280, 720, false, true, Math.max(400L, timeoutMs / 2));
+        }
+        return false;
+    }
+
+    /** 后台同步预解码 ClearLogo 到内存 LRU 缓存，彻底杜绝先显示文字再跳成 Logo 的闪烁。 */
+    boolean preloadLogo(String url, long timeoutMs) {
+        if (url == null || url.isEmpty()) return false;
+        return preloadSingle(url, LOGO_MAX_W, LOGO_MAX_H, true, false, timeoutMs);
+    }
+
+    private boolean preloadSingle(String url, int maxW, int maxH, boolean trimAlpha, boolean backdropMode, long timeoutMs) {
+        String key = url + "@" + maxW + "x" + maxH + (trimAlpha ? ":trim" : "") + (backdropMode ? ":bg" : "");
+        Bitmap hit = cache.get(key);
+        if (hit != null && !hit.isRecycled()) return true;
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final boolean[] ok = {false};
+        fetchOrJoin(url, maxW, maxH, trimAlpha, backdropMode, bmp -> {
+            ok[0] = (bmp != null && !bmp.isRecycled());
+            latch.countDown();
+        });
+        try {
+            latch.await(Math.max(100L, timeoutMs), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    /** 加载全幅背景图：支持备用图自动回退 + 可控是否保留旧图 + 顶部偏重居中裁切。 */
     void loadBackdrop(ImageView view, String url, boolean crossFade, Runnable onLoaded) {
-        loadBackdrop(view, url, null, crossFade, onLoaded);
+        loadBackdrop(view, url, null, crossFade, true, onLoaded);
     }
 
     void loadBackdrop(ImageView view, String url, String fallbackUrl, boolean crossFade, Runnable onLoaded) {
-        load(view, url, fallbackUrl, 1280, 720, true, crossFade, true, onLoaded);
+        loadBackdrop(view, url, fallbackUrl, crossFade, true, onLoaded);
+    }
+
+    void loadBackdrop(ImageView view, String url, String fallbackUrl, boolean crossFade, boolean keepCurrent, Runnable onLoaded) {
+        load(view, url, fallbackUrl, 1280, 720, true, crossFade, keepCurrent, false, onLoaded);
     }
 
     void load(ImageView view, String url) {
@@ -110,18 +236,24 @@ final class Images {
     }
 
     void loadBackdrop(ImageView view, String url) {
-        loadBackdrop(view, url, null, true, null);
+        loadBackdrop(view, url, null, true, true, null);
     }
 
     private void load(ImageView view, String url, String fallbackUrl, int maxW, int maxH,
                       boolean topWeightedCrop, boolean crossFade, boolean keepCurrent, Runnable onLoaded) {
+        load(view, url, fallbackUrl, maxW, maxH, topWeightedCrop, crossFade, keepCurrent, false, onLoaded);
+    }
+
+    private void load(ImageView view, String url, String fallbackUrl, int maxW, int maxH,
+                      boolean topWeightedCrop, boolean crossFade, boolean keepCurrent, boolean trimAlpha, Runnable onLoaded) {
         String primary = (url != null && !url.isEmpty()) ? url : fallbackUrl;
         if (primary == null || primary.isEmpty()) {
             view.setTag(null);
             if (!keepCurrent) view.setImageDrawable(null);
             return;
         }
-        String cacheKey = primary + "@" + maxW + "x" + maxH;
+        boolean backdropMode = topWeightedCrop;
+        String cacheKey = primary + "@" + maxW + "x" + maxH + (trimAlpha ? ":trim" : "") + (backdropMode ? ":bg" : "");
         if (cacheKey.equals(view.getTag()) && view.getDrawable() != null) {
             if (onLoaded != null) onLoaded.run();
             return;
@@ -134,18 +266,18 @@ final class Images {
             if (onLoaded != null) onLoaded.run();
             return;
         }
-        if (!keepCurrent && !crossFade) {
+        if (!keepCurrent) {
             view.setImageDrawable(null);
         }
 
         String secondary = (fallbackUrl != null && !fallbackUrl.isEmpty() && !fallbackUrl.equals(primary))
                 ? fallbackUrl : null;
 
-        fetchOrJoin(primary, maxW, maxH, bmp -> {
+        fetchOrJoin(primary, maxW, maxH, trimAlpha, backdropMode, bmp -> {
             if (bmp != null) {
                 deliverBitmap(view, cacheKey, bmp, topWeightedCrop, crossFade, onLoaded);
             } else if (secondary != null) {
-                fetchOrJoin(secondary, maxW, maxH, fbBmp -> {
+                fetchOrJoin(secondary, maxW, maxH, trimAlpha, backdropMode, fbBmp -> {
                     if (fbBmp != null) {
                         deliverBitmap(view, cacheKey, fbBmp, topWeightedCrop, crossFade, onLoaded);
                     }
@@ -163,40 +295,192 @@ final class Images {
         });
     }
 
-    private void fetchOrJoin(String rawUrl, int maxW, int maxH, Consumer<Bitmap> consumer) {
-        String key = rawUrl + "@" + maxW + "x" + maxH;
-        Bitmap hit = cache.get(key);
-        if (hit != null && !hit.isRecycled()) {
-            consumer.accept(hit);
-            return;
-        }
-        CopyOnWriteArrayList<Consumer<Bitmap>> waiters = new CopyOnWriteArrayList<>();
-        waiters.add(consumer);
-        CopyOnWriteArrayList<Consumer<Bitmap>> existing = inFlight.putIfAbsent(key, waiters);
-        if (existing != null) {
-            existing.add(consumer);
-            return;
+    private void fetchOrJoin(String rawUrl, int maxW, int maxH, boolean trimAlpha, Consumer<Bitmap> consumer) {
+        fetchOrJoin(rawUrl, maxW, maxH, trimAlpha, false, consumer);
+    }
+
+    private void fetchOrJoin(String rawUrl, int maxW, int maxH, boolean trimAlpha, boolean backdropMode, Consumer<Bitmap> consumer) {
+        String key = rawUrl + "@" + maxW + "x" + maxH + (trimAlpha ? ":trim" : "") + (backdropMode ? ":bg" : "");
+        synchronized (inFlight) {
+            Bitmap hit = cache.get(key);
+            if (hit != null && !hit.isRecycled()) {
+                consumer.accept(hit);
+                return;
+            }
+            CopyOnWriteArrayList<Consumer<Bitmap>> existing = inFlight.get(key);
+            if (existing != null) {
+                existing.add(consumer);
+                return;
+            }
+            CopyOnWriteArrayList<Consumer<Bitmap>> waiters = new CopyOnWriteArrayList<>();
+            waiters.add(consumer);
+            inFlight.put(key, waiters);
         }
         pool.execute(() -> {
             Bitmap result = null;
             try {
                 result = loadFromDiskOrNetwork(rawUrl, maxW, maxH);
-                if (result != null) {
-                    cache.put(key, result);
+                if (result != null && trimAlpha) {
+                    result = trimTransparentPadding(result);
+                }
+                if (result != null && backdropMode) {
+                    if (isLandscapeBackdrop(result.getWidth(), result.getHeight())) {
+                        landscapeVerifiedUrls.add(rawUrl.trim());
+                    } else {
+                        // 竖版海报或极低分辨率图进入横幅背景位时，自动转成柔焦氛围宽屏底图，彻底杜绝 7 倍硬拉锯齿糊图
+                        result = createAmbientBackdrop(result);
+                    }
                 }
             } finally {
-                CopyOnWriteArrayList<Consumer<Bitmap>> list = inFlight.remove(key);
-                if (list != null) {
-                    for (Consumer<Bitmap> cb : list) {
-                        cb.accept(result);
+                List<Consumer<Bitmap>> callbacks;
+                synchronized (inFlight) {
+                    if (result != null) {
+                        cache.put(key, result);
                     }
+                    CopyOnWriteArrayList<Consumer<Bitmap>> removed = inFlight.remove(key);
+                    callbacks = removed != null ? new java.util.ArrayList<>(removed) : java.util.Collections.emptyList();
+                }
+                for (Consumer<Bitmap> cb : callbacks) {
+                    cb.accept(result);
                 }
             }
         });
     }
 
+    /** 将竖版海报或低分辨率图转成 16:9 柔焦配色氛围背景（3 遍盒式高斯近似模糊 + 暗室降亮），全 Android 版本兼容且耗时 < 2ms。 */
+    private static Bitmap createAmbientBackdrop(Bitmap src) {
+        if (src == null || src.isRecycled()) return src;
+        try {
+            int sw = Math.max(1, src.getWidth());
+            int sh = Math.max(1, src.getHeight());
+            int cropW = sw;
+            int cropH = Math.min(sh, Math.max(1, Math.round(sw * 9f / 16f)));
+            int cropY = Math.max(0, Math.min(sh - cropH, Math.round((sh - cropH) * 0.25f)));
+            Bitmap slice = Bitmap.createBitmap(src, 0, cropY, cropW, cropH);
+            int bw = 96;
+            int bh = 54;
+            Bitmap small = Bitmap.createScaledBitmap(slice, bw, bh, true);
+            if (slice != src && slice != small) slice.recycle();
+
+            int[] pixels = new int[bw * bh];
+            int[] tmp = new int[bw * bh];
+            small.getPixels(pixels, 0, bw, 0, 0, bw, bh);
+            int radius = 5;
+            for (int pass = 0; pass < 3; pass++) {
+                boxBlurHorizontal(pixels, tmp, bw, bh, radius);
+                boxBlurVertical(tmp, pixels, bw, bh, radius);
+            }
+            for (int i = 0; i < pixels.length; i++) {
+                int p = pixels[i];
+                int r = ((p >>> 16) & 0xFF) * 74 / 100;
+                int g = ((p >>> 8) & 0xFF) * 74 / 100;
+                int b = (p & 0xFF) * 78 / 100;
+                pixels[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            }
+            Bitmap blurred = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            blurred.setPixels(pixels, 0, bw, 0, 0, bw, bh);
+            if (small != blurred) small.recycle();
+            Bitmap out = Bitmap.createScaledBitmap(blurred, 640, 360, true);
+            if (blurred != out) blurred.recycle();
+            if (src != out) src.recycle();
+            return out;
+        } catch (Throwable ignored) {
+            return src;
+        }
+    }
+
+    private static void boxBlurHorizontal(int[] src, int[] dst, int w, int h, int radius) {
+        int win = radius * 2 + 1;
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            int sr = 0, sg = 0, sb = 0;
+            for (int k = -radius; k <= radius; k++) {
+                int px = src[row + Math.max(0, Math.min(w - 1, k))];
+                sr += (px >>> 16) & 0xFF;
+                sg += (px >>> 8) & 0xFF;
+                sb += px & 0xFF;
+            }
+            for (int x = 0; x < w; x++) {
+                dst[row + x] = 0xFF000000 | ((sr / win) << 16) | ((sg / win) << 8) | (sb / win);
+                int outPx = src[row + Math.max(0, x - radius)];
+                int inPx = src[row + Math.min(w - 1, x + radius + 1)];
+                sr += ((inPx >>> 16) & 0xFF) - ((outPx >>> 16) & 0xFF);
+                sg += ((inPx >>> 8) & 0xFF) - ((outPx >>> 8) & 0xFF);
+                sb += (inPx & 0xFF) - (outPx & 0xFF);
+            }
+        }
+    }
+
+    private static void boxBlurVertical(int[] src, int[] dst, int w, int h, int radius) {
+        int win = radius * 2 + 1;
+        for (int x = 0; x < w; x++) {
+            int sr = 0, sg = 0, sb = 0;
+            for (int k = -radius; k <= radius; k++) {
+                int px = src[Math.max(0, Math.min(h - 1, k)) * w + x];
+                sr += (px >>> 16) & 0xFF;
+                sg += (px >>> 8) & 0xFF;
+                sb += px & 0xFF;
+            }
+            for (int y = 0; y < h; y++) {
+                dst[y * w + x] = 0xFF000000 | ((sr / win) << 16) | ((sg / win) << 8) | (sb / win);
+                int outPx = src[Math.max(0, y - radius) * w + x];
+                int inPx = src[Math.min(h - 1, y + radius + 1) * w + x];
+                sr += ((inPx >>> 16) & 0xFF) - ((outPx >>> 16) & 0xFF);
+                sg += ((inPx >>> 8) & 0xFF) - ((outPx >>> 8) & 0xFF);
+                sb += (inPx & 0xFF) - (outPx & 0xFF);
+            }
+        }
+    }
+
+    /** 裁掉 TMDB ClearLogo PNG 四周全透明留白，保证文字 Logo 严格贴齐左侧对齐线。 */
+    static Bitmap trimTransparentPadding(Bitmap src) {
+        if (src == null || src.isRecycled() || !src.hasAlpha()) return src;
+        int w = src.getWidth();
+        int h = src.getHeight();
+        if (w <= 4 || h <= 4) return src;
+        int[] pixels = new int[w * h];
+        src.getPixels(pixels, 0, w, 0, 0, w, h);
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int alpha = (pixels[row + x] >>> 24) & 0xFF;
+                if (alpha > 8) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return src;
+        int tw = maxX - minX + 1;
+        int th = maxY - minY + 1;
+        if (tw >= w - 2 && th >= h - 2) return src;
+        Bitmap trimmed = Bitmap.createBitmap(src, minX, minY, tw, th);
+        if (trimmed != src) src.recycle();
+        return trimmed;
+    }
+
+    private static final String CURRENT_KKYS_POSTER_ORIGIN = "https://vres.crw279.com";
+
+    /** 将历史记录、收藏或旧索引中存盘的已下线图床域名自动迁移到现役可访问图床，无需清空旧记录。 */
+    static String rewritePosterUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return rawUrl;
+        String trimmed = rawUrl.trim();
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("https://vres.jzxjlj.com/") || lower.startsWith("http://vres.jzxjlj.com/")) {
+            int pathStart = trimmed.indexOf('/', trimmed.indexOf("://") + 3);
+            if (pathStart >= 0) {
+                return CURRENT_KKYS_POSTER_ORIGIN + trimmed.substring(pathStart);
+            }
+        }
+        return trimmed;
+    }
+
     private Bitmap loadFromDiskOrNetwork(String rawUrl, int maxW, int maxH) {
-        File diskFile = diskFileFor(rawUrl);
+        String effectiveUrl = rewritePosterUrl(rawUrl);
+        File diskFile = diskFileFor(effectiveUrl);
         if (diskFile != null && diskFile.isFile() && diskFile.length() > 16) {
             byte[] cachedBytes = readFileBytes(diskFile);
             if (cachedBytes != null) {
@@ -206,23 +490,49 @@ final class Images {
                 diskFile.delete();
             }
         }
-        byte[] downloaded = downloadBytes(rawUrl);
-        if (downloaded == null) {
-            // TMDB 主图床偶发抖动时自动回退官方次级图床 media.themoviedb.org，再做常规重试
-            if (rawUrl.startsWith("https://image.tmdb.org/t/p/")) {
-                downloaded = downloadBytes("https://media.themoviedb.org/t/p/"
-                        + rawUrl.substring("https://image.tmdb.org/t/p/".length()));
+        // 兼容迁移前的旧磁盘缓存文件，命中后直接复用免重复下载
+        if (!effectiveUrl.equals(rawUrl)) {
+            File legacyFile = diskFileFor(rawUrl);
+            if (legacyFile != null && legacyFile.isFile() && legacyFile.length() > 16) {
+                byte[] legacyBytes = readFileBytes(legacyFile);
+                if (legacyBytes != null) {
+                    Bitmap bmp = decodeBytes(legacyBytes, maxW, maxH);
+                    if (bmp != null) return bmp;
+                    //noinspection ResultOfMethodCallIgnored
+                    legacyFile.delete();
+                }
             }
+        }
+        if (urlDownloadLocks.size() > 256) {
+            urlDownloadLocks.clear();
+        }
+        Object urlLock = urlDownloadLocks.computeIfAbsent(effectiveUrl, k -> new Object());
+        synchronized (urlLock) {
+            if (diskFile != null && diskFile.isFile() && diskFile.length() > 16) {
+                byte[] cachedBytes = readFileBytes(diskFile);
+                if (cachedBytes != null) {
+                    Bitmap bmp = decodeBytes(cachedBytes, maxW, maxH);
+                    if (bmp != null) return bmp;
+                }
+            }
+            byte[] downloaded = downloadBytes(effectiveUrl);
             if (downloaded == null) {
-                downloaded = downloadBytes(rawUrl);
+                // TMDB 主图床偶发抖动时自动回退官方次级图床 media.themoviedb.org，再做常规重试
+                if (effectiveUrl.startsWith("https://image.tmdb.org/t/p/")) {
+                    downloaded = downloadBytes("https://media.themoviedb.org/t/p/"
+                            + effectiveUrl.substring("https://image.tmdb.org/t/p/".length()));
+                }
+                if (downloaded == null) {
+                    downloaded = downloadBytes(effectiveUrl);
+                }
             }
+            if (downloaded == null) return null;
+            Bitmap bmp = decodeBytes(downloaded, maxW, maxH);
+            if (bmp != null && diskFile != null) {
+                writeFileBytesAtomic(diskFile, downloaded);
+            }
+            return bmp;
         }
-        if (downloaded == null) return null;
-        Bitmap bmp = decodeBytes(downloaded, maxW, maxH);
-        if (bmp != null && diskFile != null) {
-            writeFileBytesAtomic(diskFile, downloaded);
-        }
-        return bmp;
     }
 
     private void applyBitmap(ImageView view, Bitmap bmp, boolean topWeightedCrop, boolean crossFade, boolean immediate) {
@@ -292,7 +602,7 @@ final class Images {
             conn.setReadTimeout(7000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", Catalog.USER_AGENT);
-            if (rawUrl.contains("jzxjlj.com") || rawUrl.contains("kkys")) {
+            if (rawUrl.contains("jzxjlj.com") || rawUrl.contains("crw279.com") || rawUrl.contains("kkys")) {
                 conn.setRequestProperty("Referer", Catalog.BASE.toString());
             }
             if (conn.getResponseCode() != 200) return null;

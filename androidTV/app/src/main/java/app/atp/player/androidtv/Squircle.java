@@ -27,8 +27,10 @@ final class Squircle {
     private Squircle() {}
 
     /**
-     * 构造高标准连续曲率平滑圆角路径（约 60% Corner Smoothing，接近 Apple continuous corner）。
-     * 采用加长平滑肩部（~1.52×）与三阶贝塞尔切线连续过渡，消除直线到圆弧的硬切拐点。
+     * 构造严格对称的 Apple / Figma 60% 连续曲率平滑圆角路径（G2 曲率连续，对齐 tvOS RoundedRectangle(.continuous)）。
+     * - 每角由「入角三阶贝塞尔（曲率 0→1/r）+ 中心标准圆弧 + 镜像出角三阶贝塞尔（曲率 1/r→0）」三段组成；
+     * - 所有控制点严格贴齐对应直边与圆弧切线，四向完全镜像对称，杜绝任何歪斜、鼓包或手绘感折弯；
+     * - 当半径趋近半高（全胶囊按钮）时平滑系数自动收敛至 0，过渡为利落规整的标准胶囊。
      */
     static void buildPath(Path out, float left, float top, float right, float bottom, float radius) {
         out.reset();
@@ -36,27 +38,60 @@ final class Squircle {
         float h = bottom - top;
         if (w <= 0f || h <= 0f) return;
 
-        float r = Math.max(0f, Math.min(radius, Math.min(w, h) * 0.5f));
+        float maxHalf = Math.min(w, h) * 0.5f;
+        float r = Math.max(0f, Math.min(radius, maxHalf));
         if (r <= 0.5f) {
             out.addRect(left, top, right, bottom, Path.Direction.CW);
             return;
         }
 
-        float maxShoulder = Math.min(w, h) * 0.5f;
-        // 连续曲率肩部延伸系数与控制点：确保在胶囊极限下平稳收束至半宽/半高
-        float shoulder = Math.min(r * 1.48f, maxShoulder);
-        float c1 = shoulder * 0.44f;
-        float c2 = shoulder * 0.12f;
+        // Figma / Apple 60% Corner Smoothing；接近全胶囊时自动收敛为纯圆弧胶囊
+        float smoothing = Math.min(0.6f, Math.max(0f, (maxHalf / r) - 1f));
+        if (smoothing < 0.005f) {
+            out.addRoundRect(left, top, right, bottom, r, r, Path.Direction.CW);
+            return;
+        }
 
-        out.moveTo(left + shoulder, top);
-        out.lineTo(right - shoulder, top);
-        out.cubicTo(right - c1, top, right - c2, top + c2, right, top + shoulder);
-        out.lineTo(right, bottom - shoulder);
-        out.cubicTo(right, bottom - c1, right - c2, bottom - c2, right - shoulder, bottom);
-        out.lineTo(left + shoulder, bottom);
-        out.cubicTo(left + c1, bottom, left + c2, bottom - c2, left, bottom - shoulder);
-        out.lineTo(left, top + shoulder);
-        out.cubicTo(left, top + c1, left + c2, top + c2, left + shoulder, top);
+        float p = r * (1f + smoothing);
+        double alpha = Math.PI * 0.25 * smoothing;
+        double halfA = alpha * 0.5;
+        double tanHalf = Math.tan(halfA);
+        double cosHalf = Math.cos(halfA);
+
+        float xI = (float) (r * (1.0 - tanHalf));
+        float e = (float) (0.75 * r * tanHalf / (cosHalf * cosHalf));
+        float x1 = Math.min(p, xI + e);
+        float dxA = (float) (r * (1.0 - Math.sin(alpha)));
+        float dyA = (float) (r * (1.0 - Math.cos(alpha)));
+        float arcStartDeg = (float) Math.toDegrees(alpha);
+        float arcSweepDeg = 90f - 2f * arcStartDeg;
+        float d = 2f * r;
+
+        // 上边 → 右上角
+        out.moveTo(left + p, top);
+        out.lineTo(right - p, top);
+        out.cubicTo(right - x1, top, right - xI, top, right - dxA, top + dyA);
+        out.arcTo(right - d, top, right, top + d, 270f + arcStartDeg, arcSweepDeg, false);
+        out.cubicTo(right, top + xI, right, top + x1, right, top + p);
+
+        // 右边 → 右下角
+        out.lineTo(right, bottom - p);
+        out.cubicTo(right, bottom - x1, right, bottom - xI, right - dyA, bottom - dxA);
+        out.arcTo(right - d, bottom - d, right, bottom, arcStartDeg, arcSweepDeg, false);
+        out.cubicTo(right - xI, bottom, right - x1, bottom, right - p, bottom);
+
+        // 下边 → 左下角
+        out.lineTo(left + p, bottom);
+        out.cubicTo(left + x1, bottom, left + xI, bottom, left + dxA, bottom - dyA);
+        out.arcTo(left, bottom - d, left + d, bottom, 90f + arcStartDeg, arcSweepDeg, false);
+        out.cubicTo(left, bottom - xI, left, bottom - x1, left, bottom - p);
+
+        // 左边 → 左上角
+        out.lineTo(left, top + p);
+        out.cubicTo(left, top + x1, left, top + xI, left + dyA, top + dxA);
+        out.arcTo(left, top, left + d, top + d, 180f + arcStartDeg, arcSweepDeg, false);
+        out.cubicTo(left + xI, top, left + x1, top, left + p, top);
+
         out.close();
     }
 
@@ -139,6 +174,19 @@ final class Squircle {
             fillPaint.setColorFilter(colorFilter);
             strokePaint.setColorFilter(colorFilter);
             invalidateSelf();
+        }
+
+        @Override
+        public void getOutline(Outline outline) {
+            Rect b = getBounds();
+            if (b.width() <= 0 || b.height() <= 0) return;
+            float r = Math.min(radiusPx, Math.min(b.width(), b.height()) * 0.5f);
+            outline.setRoundRect(b, r);
+            if (gradientColors != null && gradientColors.length > 0) {
+                outline.setAlpha(Color.alpha(gradientColors[0]) / 255f);
+            } else {
+                outline.setAlpha(Color.alpha(fillColor) / 255f);
+            }
         }
 
         @Override
@@ -267,10 +315,10 @@ final class Squircle {
             bevelPaint.setStyle(Paint.Style.STROKE);
             bevelPaint.setStrokeCap(Paint.Cap.BUTT);
             bevelPaint.setStrokeWidth(1.25f * density);
-            bevelPaint.setColor(0x78FFE8A3);
+            bevelPaint.setColor(0x94D6F6FF);
             rimPaint.setStyle(Paint.Style.STROKE);
             rimPaint.setStrokeWidth(0.85f * density);
-            rimPaint.setColor(0x4A7C3500);
+            rimPaint.setColor(0x5A0A4F73);
         }
 
         @Override
@@ -313,19 +361,19 @@ final class Squircle {
                     new float[]{0f, 0.45f, 1f},
                     Shader.TileMode.CLAMP));
 
-            // 饱满三段暖琥珀金丝绸渐变（对齐 Apple TV UnwatchedRibbonView）
+            // 明亮极光冰蓝丝带渐变（与全站曜石黑底 + 极光冰蓝强调色统一）
             fillPaint.setShader(new LinearGradient(
                     w, 0f,
                     midX, midY,
-                    new int[]{0xFFFFD35C, 0xFFF6961A, 0xFFD46906},
+                    new int[]{0xFFA8F2FF, 0xFF4AD8FF, 0xFF1495D4},
                     new float[]{0f, 0.54f, 1f},
                     Shader.TileMode.CLAMP));
 
-            // 右上微润高光面，增强实体釉面/金属丝带质感
+            // 右上清透冰光高光面
             sheenPaint.setShader(new LinearGradient(
                     w, 0f,
                     x0 + dx * 0.35f, y1 * 0.65f,
-                    new int[]{0x52FFF9E0, 0x16FFF5CC, 0x00FFFFFF},
+                    new int[]{0x66FFFFFF, 0x20CCF6FF, 0x00FFFFFF},
                     new float[]{0f, 0.42f, 1f},
                     Shader.TileMode.CLAMP));
         }
@@ -358,15 +406,30 @@ final class Squircle {
         private static final float[] CURVE_T = {0.00f, 0.14f, 0.30f, 0.48f, 0.66f, 0.84f, 1.00f};
         private static final float[] CURVE_ALPHA = {1.00f, 0.78f, 0.54f, 0.32f, 0.15f, 0.04f, 0.00f};
 
-        private final RecyclerView recyclerView;
+        private final View scrollTarget;
         private final Paint leftMaskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rightMaskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int fadeWidthPx;
         private final float outerEdgePx;
 
         EdgeFadeHost(Context context, RecyclerView recyclerView, int fadeWidthPx, int ignoredBaseColor) {
+            this(context, (View) recyclerView, fadeWidthPx);
+            recyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                @Override
+                public void onScrolled(RecyclerView rv, int dx, int dy) {
+                    invalidate();
+                }
+            });
+        }
+
+        EdgeFadeHost(Context context, android.widget.HorizontalScrollView scrollView, int fadeWidthPx) {
+            this(context, (View) scrollView, fadeWidthPx);
+            scrollView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> invalidate());
+        }
+
+        private EdgeFadeHost(Context context, View target, int fadeWidthPx) {
             super(context);
-            this.recyclerView = recyclerView;
+            this.scrollTarget = target;
             this.fadeWidthPx = Math.max(1, fadeWidthPx);
             this.outerEdgePx = Math.max(1f, 2f * context.getResources().getDisplayMetrics().density);
             setClipChildren(false);
@@ -375,14 +438,8 @@ final class Squircle {
             PorterDuffXfermode dstIn = new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
             leftMaskPaint.setXfermode(dstIn);
             rightMaskPaint.setXfermode(dstIn);
-            addView(recyclerView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-            recyclerView.addOnScrollListener(new RecyclerView.OnScrollListener() {
-                @Override
-                public void onScrolled(RecyclerView rv, int dx, int dy) {
-                    invalidate();
-                }
-            });
-            recyclerView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> invalidate());
+            addView(target, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            target.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> invalidate());
         }
 
         @Override
@@ -420,8 +477,8 @@ final class Squircle {
         protected void dispatchDraw(Canvas canvas) {
             int w = getWidth();
             int h = getHeight();
-            boolean canLeft = recyclerView.canScrollHorizontally(-1);
-            boolean canRight = recyclerView.canScrollHorizontally(1);
+            boolean canLeft = scrollTarget.canScrollHorizontally(-1);
+            boolean canRight = scrollTarget.canScrollHorizontally(1);
             if (w <= fadeWidthPx * 2 || h <= 0 || (!canLeft && !canRight)) {
                 super.dispatchDraw(canvas);
                 return;

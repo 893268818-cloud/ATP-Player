@@ -14,6 +14,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,7 +49,7 @@ public final class MainActivity extends Activity {
     private FrameLayout mainShell;
     private FrameLayout tabHost;
     private LinearLayout topBar;
-    private final Map<Tab, Button> tabButtons = new LinkedHashMap<>();
+    private final Map<Tab, View> tabButtons = new LinkedHashMap<>();
     private final Map<Tab, View> tabViews = new LinkedHashMap<>();
 
     private OnlineHomePane homePane;
@@ -59,8 +60,13 @@ public final class MainActivity extends Activity {
 
     private DetailPane activeDetail;
     private PlayerScreen activePlayer;
+    private java.lang.ref.WeakReference<View> lastFocusedBeforeDetail;
+    private java.lang.ref.WeakReference<View> lastFocusedBeforeMenu;
+    private long lastDetailTitleId = -1L;
+    private Tab lastDetailSourceTab;
     private Tab currentTab = Tab.HOME;
     private boolean topBarHidden = false;
+    private boolean activityResumed = false;
     private Runnable pendingTabPreview;
 
     @Override
@@ -78,6 +84,7 @@ public final class MainActivity extends Activity {
         favorites = new FavoritesStore(this);
         adShieldPrefs = new AdShieldPrefs(this);
         enricher = new OnlineMetadataEnricher(BuildConfig.TMDB_API_KEY);
+        enricher.attachDiskCache(getCacheDir());
 
         root = new FrameLayout(this);
         root.setBackgroundColor(TvUi.BASE);
@@ -88,7 +95,17 @@ public final class MainActivity extends Activity {
         mainShell.setClipChildren(false);
         mainShell.setClipToPadding(false);
 
-        tabHost = new FrameLayout(this);
+        // 内容容器横向焦点围栏：在任意频道或首页内按左/右键绝不越界跳进顶部导航栏（如历史记录/收藏），仅允许按上键进入顶栏
+        tabHost = new FrameLayout(this) {
+            @Override
+            public View focusSearch(View focused, int direction) {
+                if (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT) {
+                    View next = android.view.FocusFinder.getInstance().findNextFocus(this, focused, direction);
+                    return (next != null && TvUi.isDescendant(next, this)) ? next : focused;
+                }
+                return super.focusSearch(focused, direction);
+            }
+        };
         tabHost.setClipChildren(false);
         tabHost.setClipToPadding(false);
         mainShell.addView(tabHost, new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
@@ -103,12 +120,31 @@ public final class MainActivity extends Activity {
         selectTab(Tab.HOME, false);
 
         // 首次聚焦落到首页按钮，加载完成后可直接向下进入聚光灯
-        Button homeBtn = tabButtons.get(Tab.HOME);
+        View homeBtn = tabButtons.get(Tab.HOME);
         if (homeBtn != null) homeBtn.post(homeBtn::requestFocus);
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (currentTab == Tab.HOME && activeDetail == null && activePlayer == null && homePane != null) {
+            homePane.ensureLoaded();
+        }
+        syncHomeActiveState();
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        syncHomeActiveState();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        activityResumed = false;
+        if (homePane != null) homePane.destroy();
         if (activePlayer != null) {
             activePlayer.close();
             activePlayer = null;
@@ -129,15 +165,21 @@ public final class MainActivity extends Activity {
             return true;
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (currentTab == Tab.HOME && activeDetail == null && activePlayer == null && homePane != null) {
+                homePane.onUserInteraction();
+            }
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
                 if (activeDetail != null) {
+                    if (activeDetail.handleBack()) {
+                        return true;
+                    }
                     closeDetail();
                     return true;
                 }
                 if (currentTab != Tab.HOME) {
                     selectTab(Tab.HOME, false);
-                    Button homeBtn = tabButtons.get(Tab.HOME);
+                    View homeBtn = tabButtons.get(Tab.HOME);
                     if (homeBtn != null) homeBtn.requestFocus();
                     return true;
                 }
@@ -155,14 +197,14 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isTopBarButton(View v) {
-        for (Button b : tabButtons.values()) {
+        for (View b : tabButtons.values()) {
             if (b == v) return true;
         }
         return false;
     }
 
     private void buildTopBar() {
-        topBar = ui.row();
+        topBar = ui.horizontalFocusRow();
         topBar.setPadding(ui.dp(32), ui.dp(10), ui.dp(32), ui.dp(6));
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -177,9 +219,27 @@ public final class MainActivity extends Activity {
         View spacer = new View(this);
         topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        addNavTab(Tab.SEARCH, "⌕ 搜索");
-        addNavTab(Tab.FAVORITES, "★ 收藏");
-        addNavTab(Tab.HISTORY, "◷ 记录");
+        addNavIconTab(Tab.SEARCH, TvUi.NavGlyph.SEARCH, "搜索");
+        addNavIconTab(Tab.FAVORITES, TvUi.NavGlyph.FAVORITES, "收藏");
+        addNavIconTab(Tab.HISTORY, TvUi.NavGlyph.HISTORY, "播放记录");
+    }
+
+    private TvUi.FocusHook navTabFocusHook(Tab tab) {
+        return (v, hasFocus) -> {
+            if (!hasFocus) return;
+            setTopBarHidden(false);
+            if (currentTab == Tab.HOME && homePane != null && homePane.scrollY() > 0) {
+                homePane.scrollToTop();
+            }
+            if (pendingTabPreview != null) main.removeCallbacks(pendingTabPreview);
+            pendingTabPreview = () -> {
+                if (activeDetail == null && activePlayer == null && currentTab != tab) {
+                    // 仅切换背后页面，绝不从顶栏抢走遥控器焦点
+                    selectTab(tab, false);
+                }
+            };
+            main.postDelayed(pendingTabPreview, 130L);
+        };
     }
 
     private void addNavTab(Tab tab, String label) {
@@ -189,26 +249,27 @@ public final class MainActivity extends Activity {
                     selectTab(tab, false);
                     focusCurrentPaneContent();
                 },
-                (v, hasFocus) -> {
-                    if (!hasFocus) return;
-                    setTopBarHidden(false);
-                    if (currentTab == Tab.HOME && homePane != null && homePane.scrollY() > 0) {
-                        homePane.scrollToTop();
-                    }
-                    if (pendingTabPreview != null) main.removeCallbacks(pendingTabPreview);
-                    pendingTabPreview = () -> {
-                        if (activeDetail == null && activePlayer == null && currentTab != tab) {
-                            // 仅切换背后页面，绝不从顶栏抢走遥控器焦点
-                            selectTab(tab, false);
-                        }
-                    };
-                    main.postDelayed(pendingTabPreview, 130L);
-                });
+                navTabFocusHook(tab));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
-        if (tab != Tab.HOME && tab != Tab.SEARCH) {
+        if (tab != Tab.HOME) {
             lp.leftMargin = ui.dp(4);
-        } else if (tab == Tab.SEARCH) {
-            lp.leftMargin = 0;
+        }
+        topBar.addView(btn, lp);
+        tabButtons.put(tab, btn);
+    }
+
+    private void addNavIconTab(Tab tab, TvUi.NavGlyph glyph, String accessibilityLabel) {
+        View btn = ui.navIconPill(
+                glyph,
+                accessibilityLabel,
+                () -> {
+                    selectTab(tab, false);
+                    focusCurrentPaneContent();
+                },
+                navTabFocusHook(tab));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ui.dp(36), ui.dp(32));
+        if (tab != Tab.SEARCH) {
+            lp.leftMargin = ui.dp(6);
         }
         topBar.addView(btn, lp);
         tabButtons.put(tab, btn);
@@ -226,12 +287,17 @@ public final class MainActivity extends Activity {
                 setTopBarHidden(scrollY > ui.dp(24));
             }
         });
+        homePane.setOnLoaded(() -> {
+            if (searchPane != null) searchPane.refreshDiscovery();
+            prewarmPrimaryChannels();
+        });
         registerTabView(Tab.HOME, homePane.view(), false);
 
         for (Catalog.Channel ch : Catalog.Channel.values()) {
             ChannelPane cp = new ChannelPane(
-                    ui, catalog, images, network, favorites, ch,
+                    ui, catalog, images, network, history, favorites, enricher, ch,
                     this::openDetail,
+                    this::openShortDramaDetail,
                     this::openPosterContextMenu,
                     titles -> searchIndex.remember(titles));
             channelPanes.put(ch, cp);
@@ -239,14 +305,15 @@ public final class MainActivity extends Activity {
         }
 
         searchPane = new SearchPane(
-                ui, catalog, images, network, searchIndex, favorites,
+                ui, catalog, images, network, searchIndex, history, favorites, enricher,
                 () -> homePane.trendingTitles(),
                 this::openDetail,
+                this::openShortDramaDetail,
                 this::openPosterContextMenu);
         registerTabView(Tab.SEARCH, searchPane.view(), true);
 
         favoritesPane = new FavoritesPane(
-                ui, images, favorites,
+                ui, images, favorites, enricher,
                 this::openDetail,
                 this::refreshAfterDataChange);
         registerTabView(Tab.FAVORITES, favoritesPane.view(), true);
@@ -257,6 +324,32 @@ public final class MainActivity extends Activity {
                 this::resumeFromHistory,
                 this::refreshAfterDataChange);
         registerTabView(Tab.HISTORY, historyPane.view(), true);
+    }
+
+    /** 首页加载完成后，后台错峰静默预热高频频道首屏（电视剧/电影/动漫/综艺）与首排海报，切 tab 零等待。 */
+    private void prewarmPrimaryChannels() {
+        Catalog.Channel[] order = {
+                Catalog.Channel.SERIES,
+                Catalog.Channel.MOVIES,
+                Catalog.Channel.ANIMATION,
+                Catalog.Channel.VARIETY
+        };
+        network.execute(() -> {
+            Map<Catalog.Facet, String> empty = Collections.emptyMap();
+            for (Catalog.Channel ch : order) {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    Catalog.Page page = catalog.browse(ch, empty, Catalog.Order.POPULAR, 1);
+                    if (page != null && !page.titles().isEmpty()) {
+                        searchIndex.remember(page.titles());
+                        for (int i = 0; i < Math.min(6, page.titles().size()); i++) {
+                            images.preloadPoster(page.titles().get(i).poster());
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        });
     }
 
     private void registerTabView(Tab tab, View view, boolean needsTopInset) {
@@ -271,7 +364,7 @@ public final class MainActivity extends Activity {
 
     private void selectTab(Tab tab, boolean focusBody) {
         currentTab = tab;
-        for (Map.Entry<Tab, Button> e : tabButtons.entrySet()) {
+        for (Map.Entry<Tab, View> e : tabButtons.entrySet()) {
             e.getValue().setSelected(e.getKey() == tab);
         }
         for (Map.Entry<Tab, View> e : tabViews.entrySet()) {
@@ -290,10 +383,21 @@ public final class MainActivity extends Activity {
             case SHORTS -> channelPanes.get(Catalog.Channel.SHORTS).ensureLoaded();
             case SEARCH -> searchPane.refreshDiscovery();
             case FAVORITES -> favoritesPane.refresh();
-            case HISTORY -> historyPane.refresh();
+            case HISTORY -> {
+                historyPane.refresh();
+                historyPane.resetScroll();
+            }
         }
         if (focusBody) {
             focusCurrentPaneContent();
+        }
+        syncHomeActiveState();
+    }
+
+    private void syncHomeActiveState() {
+        if (homePane != null) {
+            homePane.setActiveOnScreen(activityResumed && currentTab == Tab.HOME
+                    && activeDetail == null && activePlayer == null);
         }
     }
 
@@ -338,6 +442,9 @@ public final class MainActivity extends Activity {
     }
 
     private void openPosterContextMenu(Catalog.Title title) {
+        View cur = getCurrentFocus();
+        lastFocusedBeforeMenu = (cur != null && isDescendantOf(cur, mainShell))
+                ? new java.lang.ref.WeakReference<>(cur) : null;
         boolean favNow = favorites.isFavorited(title.id());
         ui.actionMenuDialog(title.name(), List.of(
                 new TvUi.DialogAction("查看详情", false, () -> openDetail(title)),
@@ -346,6 +453,31 @@ public final class MainActivity extends Activity {
                     refreshAfterDataChange();
                 })
         ));
+    }
+
+    private static boolean isDescendantOf(View view, View ancestor) {
+        if (view == null || ancestor == null) return false;
+        android.view.ViewParent p = view.getParent();
+        while (p != null) {
+            if (p == ancestor) return true;
+            p = p.getParent();
+        }
+        return view == ancestor;
+    }
+
+    private boolean focusTitleInCurrentPane(long titleId) {
+        if (titleId < 0) return false;
+        return switch (currentTab) {
+            case MOVIES -> channelPanes.get(Catalog.Channel.MOVIES).focusTitle(titleId);
+            case SERIES -> channelPanes.get(Catalog.Channel.SERIES).focusTitle(titleId);
+            case ANIMATION -> channelPanes.get(Catalog.Channel.ANIMATION).focusTitle(titleId);
+            case VARIETY -> channelPanes.get(Catalog.Channel.VARIETY).focusTitle(titleId);
+            case SHORTS -> channelPanes.get(Catalog.Channel.SHORTS).focusTitle(titleId);
+            case SEARCH -> searchPane.focusTitle(titleId);
+            case FAVORITES -> favoritesPane.focusTitle(titleId);
+            case HISTORY -> historyPane.focusTitle(titleId);
+            case HOME -> false;
+        };
     }
 
     private void refreshAfterDataChange() {
@@ -359,33 +491,81 @@ public final class MainActivity extends Activity {
     // ==================== 详情页与播放器导航 ====================
 
     private void openDetail(Catalog.Title title) {
+        openDetailInternal(title.id(), title, Collections.emptyList(), catalog.isShortDrama(title.id()));
+    }
+
+    private void openShortDramaDetail(long returnFocusCardId, Catalog.Title initialSeason,
+                                      List<Catalog.Title> knownSeasons) {
+        openDetailInternal(returnFocusCardId, initialSeason, knownSeasons, true);
+    }
+
+    private void openDetailInternal(long returnFocusCardId, Catalog.Title title,
+                                    List<Catalog.Title> knownSeasons, boolean isShortDramaHint) {
         if (activeDetail != null) {
             root.removeView(activeDetail.view());
             activeDetail.destroy();
             activeDetail = null;
+        } else {
+            View cur = getCurrentFocus();
+            if (cur != null && isDescendantOf(cur, mainShell)) {
+                lastFocusedBeforeDetail = new java.lang.ref.WeakReference<>(cur);
+            } else if (lastFocusedBeforeMenu != null) {
+                lastFocusedBeforeDetail = lastFocusedBeforeMenu;
+            }
+            lastFocusedBeforeMenu = null;
+            lastDetailTitleId = returnFocusCardId;
+            lastDetailSourceTab = currentTab;
         }
         mainShell.setVisibility(View.INVISIBLE);
 
         activeDetail = new DetailPane(
                 ui, catalog, images, network, history, favorites, enricher, title,
+                knownSeasons, isShortDramaHint,
                 this::openPlayer,
-                this::closeDetail,
+                () -> closeDetail(true),
                 actorName -> {
-                    closeDetail();
+                    closeDetail(false);
                     selectTab(Tab.SEARCH, false);
                     searchPane.runExternalQuery(actorName);
                 },
                 this::refreshAfterDataChange);
         root.addView(activeDetail.view(), new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
+        syncHomeActiveState();
     }
 
     private void closeDetail() {
+        closeDetail(true);
+    }
+
+    private void closeDetail(boolean restoreFocus) {
         if (activeDetail == null) return;
         root.removeView(activeDetail.view());
         activeDetail.destroy();
         activeDetail = null;
         mainShell.setVisibility(View.VISIBLE);
         refreshAfterDataChange();
+        syncHomeActiveState();
+        if (restoreFocus && lastDetailSourceTab == currentTab) {
+            View saved = lastFocusedBeforeDetail != null ? lastFocusedBeforeDetail.get() : null;
+            long targetTitleId = lastDetailTitleId;
+            View activeTabView = tabViews.get(currentTab);
+            mainShell.post(() -> {
+                if (activeDetail != null || activePlayer != null) return;
+                if (saved != null && saved.isAttachedToWindow() && saved.isShown()
+                        && saved.isFocusable() && isDescendantOf(saved, activeTabView)) {
+                    // 海报卡片可能被刷新或重排过，仅当仍对应原片目时直接复原，否则按 ID 精确定位
+                    boolean stillSameItem = !(saved instanceof PosterCardView card)
+                            || card.boundTitleId() == targetTitleId;
+                    if (stillSameItem && saved.requestFocus()) {
+                        return;
+                    }
+                }
+                focusTitleInCurrentPane(targetTitleId);
+            });
+        }
+        lastFocusedBeforeDetail = null;
+        lastDetailTitleId = -1L;
+        lastDetailSourceTab = null;
     }
 
     /** 历史记录里的分集可能来自旧线路（如已屏蔽的国语配音源）：按集号映射到当前线路的同一集，绝不再播旧地址。 */
@@ -441,13 +621,19 @@ public final class MainActivity extends Activity {
                 ? () -> openPlayer(title, detail, nextEp, manualLineIndex)
                 : null;
 
+        String seasonLabel = (activeDetail != null && activeDetail.title().id() == title.id())
+                ? activeDetail.resolvedSeasonLabel() : "";
+        if (seasonLabel.isEmpty()) {
+            seasonLabel = DetailPane.resolveSeasonBadgeText(title.name(), enricher.peekCache(title.id()));
+        }
         activePlayer = new PlayerScreen(
                 this, ui, catalog, network, adShieldPrefs,
-                title, episode, nextEp, candidates, manualLineIndex < 0, resumeMs,
+                title, seasonLabel, episode, nextEp, candidates, manualLineIndex < 0, resumeMs,
                 (pos, dur) -> history.save(title, episode, pos, dur),
                 nextAction,
                 this::closePlayer);
         root.addView(activePlayer.view(), new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
+        syncHomeActiveState();
     }
 
     private void closePlayer() {
@@ -461,6 +647,7 @@ public final class MainActivity extends Activity {
             activeDetail.focusPrimary();
         }
         refreshAfterDataChange();
+        syncHomeActiveState();
     }
 
     /**

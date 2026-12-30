@@ -30,11 +30,17 @@ final class SearchResultSorter {
     static final class FavoriteGroup {
         final String label;
         final String title;
+        final boolean romanizedImpliesEnglish;
         final List<String> otherNames;
 
         FavoriteGroup(String label, String title, String... otherNames) {
+            this(label, title, true, otherNames);
+        }
+
+        FavoriteGroup(String label, String title, boolean romanizedImpliesEnglish, String... otherNames) {
             this.label = label;
             this.title = title;
+            this.romanizedImpliesEnglish = romanizedImpliesEnglish;
             this.otherNames = Arrays.asList(otherNames);
         }
 
@@ -51,7 +57,9 @@ final class SearchResultSorter {
             new FavoriteGroup("超级飞侠", "超级飞侠", "Super Wings"),
             new FavoriteGroup("小砾工程队", "汪汪队之小砾与工程家族", "小砾与工程家族", "小砾和他的工程队", "Rubble & Crew"),
             new FavoriteGroup("汪汪队", "汪汪队立大功", "汪汪队", "PAW Patrol"),
-            new FavoriteGroup("海底小纵队", "海底小纵队", "Octonauts", "Above & Beyond")
+            new FavoriteGroup("海底小纵队", "海底小纵队", "Octonauts", "Above & Beyond"),
+            new FavoriteGroup("福音战士", "福音战士", false,
+                    "新世纪福音战士", "EVA", "Evangelion", "Neon Genesis Evangelion")
     );
 
     private static final Pattern STRIP_QUERY_LANG = Pattern.compile(
@@ -60,13 +68,15 @@ final class SearchResultSorter {
             "(?i)[(\\[（【]\\s*(?:纯英文|英语原声|英文原声|英文版|英语版|原声版|国语版|中文版|中文配音|粤语版|日语版|韩语版|英配|中配|双语|普通话|英语|英文|原声|国语|粤语|日语|韩语|english|hd|4k|蓝光|修复版|未删减版|重制版|tv版|动画版|(?:19|20)\\d{2})\\s*[)\\]）】]");
     private static final Pattern LANG_WORDS = Pattern.compile(
             "(?i)(?:纯英文|英语原声|英文原声|英文版|英语版|原声版|国语版|中文版|中文配音|粤语版|日语版|韩语版|英配|中配|双语版|普通话版|英语|英文|原声|国语|普通话|粤语|双语|\\benglish\\b)");
+    private static final Pattern EDITION_WORDS = Pattern.compile(
+            "(?i)(?:导演剪辑版|未删减版|蓝光修复版|修复版|重制版|完整版|高清版|蓝光版|加长版|典藏版|tv版|4k版|hd版)");
     private static final Pattern TRAILING_YEAR = Pattern.compile("[\\s·\\-_/]+(?:19|20)\\d{2}$");
     private static final Pattern SUBPART_TAIL = Pattern.compile("[(\\[（【]?\\s*(?:上篇|下篇|前篇|后篇|完结篇|上季|下季|[上中下])\\s*[)\\]）】]?$");
     private static final Pattern END_YEAR = Pattern.compile("(?:19|20)\\d{2}$");
     private static final Pattern MOVIE_REGEX = Pattern.compile("(?i)(?:^|[\\s:：·\\-—])movie(?:$|[\\s:：·\\-—0-9])|电影$");
     private static final Pattern SPECIAL_REGEX = Pattern.compile("(?i)(?:^|[\\s:：·\\-—(（])(?:ova|oad|sp|special|shorts?)(?:$|[\\s:：·\\-—)）0-9])");
     private static final Pattern MOVIE_STRIP = Pattern.compile("(?i)大电影|剧场版|电影版|电影|themovie|movie");
-    private static final Pattern SPECIAL_STRIP = Pattern.compile("(?i)特别篇|特典|番外|前传|后传|彩蛋|花絮|合集|精选|儿歌|绘本|总集篇|短片|迷你剧|小剧场|玩具|ova|oad|special|sp");
+    private static final Pattern SPECIAL_STRIP = Pattern.compile("(?i)特别篇|特别节目|特别版|终映特辑|制作特辑|特辑|特典|番外|前传|后传|彩蛋|花絮|合集|精选|儿歌|绘本|总集篇|短片|迷你剧|小剧场|玩具|ova|oad|special|sp");
     private static final Pattern YEAR_PATTERN = Pattern.compile("(?:^|[^\\d])((?:19|20)\\d{2})(?:$|[^\\d])");
     private static final Pattern SUBPART_1 = Pattern.compile("(?i)(?:上篇|前篇|part\\s*1|[(\\[（【\\s]上[)\\]）】]?$)");
     private static final Pattern SUBPART_2 = Pattern.compile("(?i)(?:中篇|part\\s*2|[(\\[（【\\s]中[)\\]）】]?$)");
@@ -76,13 +86,13 @@ final class SearchResultSorter {
     private static final Pattern EXPLICIT_ORDER_1 = Pattern.compile("第\\s*([0-9一二三四五六七八九十百两]+)\\s*[季辑部]");
     private static final Pattern EXPLICIT_ORDER_2 = Pattern.compile("(?:^|[\\s:：·\\-—])([一二三四五六七八九十两]+)\\s*季(?=$|[\\s:：·\\-—])");
     private static final Pattern EXPLICIT_ORDER_3 = Pattern.compile("(?i)(?:^|[\\s:：·\\-—])(?:season\\s*|s)0*([0-9]{1,2})(?=$|[\\s:：·\\-—])");
-    private static final Pattern TRAILING_ARABIC = Pattern.compile("(?<=[\\u4E00-\\u9FFF\\u3400-\\u4DBFa-zA-Z])\\s*([1-9][0-9]?)(?=$|[\\s:：\\-—·]|(?![集话話年分秒])[\\u4E00-\\u9FFF\\u3400-\\u4DBF])");
+    private static final Pattern TRAILING_ARABIC = Pattern.compile("(?<=[\\u4E00-\\u9FFF\\u3400-\\u4DBFa-zA-Z])\\s*([1-9][0-9]?)(?=$|[\\s:：\\-—·]|(?![集话話年分秒周])[\\u4E00-\\u9FFF\\u3400-\\u4DBF])");
     private static final Pattern ROMAN_ORDER = Pattern.compile("(?i)(?<=\\s)(ii|iii|iv|v|vi|vii|viii|ix|x)(?=$|[\\s:：\\-—·])");
     private static final Pattern NATURAL_TOKEN = Pattern.compile("(\\d+|\\D+)");
 
     private static final String[] MOVIE_KEYWORDS = {"大电影", "剧场版", "电影版", "the movie"};
     private static final String[] SPECIAL_KEYWORDS = {
-            "特别篇", "特典", "番外", "前传", "后传", "彩蛋", "花絮",
+            "特别篇", "特别节目", "特别版", "终映特辑", "制作特辑", "特辑", "特典", "番外", "前传", "后传", "彩蛋", "花絮",
             "合集", "精选", "儿歌", "绘本", "总集篇", "短片", "迷你剧", "小剧场", "玩具"
     };
 
@@ -161,6 +171,7 @@ final class SearchResultSorter {
         String key = compact(query);
         if (key.isEmpty()) return false;
         for (FavoriteGroup g : FAVORITES) {
+            if (!g.romanizedImpliesEnglish) continue;
             for (String alias : g.otherNames) {
                 if (!isRomanized(alias)) continue;
                 String ak = compact(alias);
@@ -206,12 +217,41 @@ final class SearchResultSorter {
         for (FavoriteGroup g : FAVORITES) {
             for (String n : g.searchNames()) {
                 String nk = compact(n);
-                if (!nk.isEmpty() && key.startsWith(nk)) {
+                if (nk.isEmpty()) continue;
+                if (isRomanized(n) && nk.length() <= 4) {
+                    if (matchesShortAsciiAliasAtStart(key, nk)) {
+                        return g.searchNames();
+                    }
+                } else if (key.startsWith(nk)) {
                     return g.searchNames();
                 }
             }
         }
         return Collections.emptyList();
+    }
+
+    private static boolean matchesShortAsciiAliasAtStart(String compactText, String alias) {
+        if (!compactText.startsWith(alias)) return false;
+        if (compactText.length() == alias.length()) return true;
+        char next = compactText.charAt(alias.length());
+        return !(next >= 'a' && next <= 'z');
+    }
+
+    private static boolean containsCandidateToken(String compactText, String rawCandidate) {
+        String ck = compact(rawCandidate);
+        if (ck.isEmpty()) return false;
+        if (isRomanized(rawCandidate) && ck.length() <= 4) {
+            int idx = compactText.indexOf(ck);
+            while (idx >= 0) {
+                boolean leftOk = idx == 0 || !(compactText.charAt(idx - 1) >= 'a' && compactText.charAt(idx - 1) <= 'z');
+                int end = idx + ck.length();
+                boolean rightOk = end == compactText.length() || !(compactText.charAt(end) >= 'a' && compactText.charAt(end) <= 'z');
+                if (leftOk && rightOk) return true;
+                idx = compactText.indexOf(ck, idx + 1);
+            }
+            return false;
+        }
+        return compactText.contains(ck);
     }
 
     static boolean namesMatch(String name, String keyword) {
@@ -224,8 +264,7 @@ final class SearchResultSorter {
         candidates.addAll(namesFor(base));
         candidates.addAll(namesFor(keyword));
         for (String c : candidates) {
-            String ck = compact(c);
-            if (!ck.isEmpty() && text.contains(ck)) return true;
+            if (containsCandidateToken(text, c)) return true;
         }
         String[] tokens = base.split("\\s+");
         if (tokens.length > 1) {
@@ -381,17 +420,29 @@ final class SearchResultSorter {
         SubKind subKind = isMovie ? SubKind.MOVIE : (isSpecial ? SubKind.SPECIAL : SubKind.SERIES);
 
         String matchedAnchor = null;
+        String prefixNoNew = stripRemakePrefix(prefixCompact);
+        String fullNoNew = stripRemakePrefix(fullCompact);
         for (String a : anchors) {
-            if (prefixCompact.equals(a) || fullCompact.equals(a)) {
+            if (prefixCompact.equals(a) || fullCompact.equals(a)
+                    || (!prefixNoNew.isEmpty() && prefixNoNew.equals(a))
+                    || (!fullNoNew.isEmpty() && fullNoNew.equals(a))) {
                 matchedAnchor = a;
                 break;
             }
         }
         String startsWithAnchor = null;
+        String matchedPrefixText = prefixCompact;
         if (matchedAnchor == null) {
             for (String a : anchors) {
                 if (prefixCompact.startsWith(a) || fullCompact.startsWith(a)) {
                     startsWithAnchor = a;
+                    matchedPrefixText = prefixCompact;
+                    break;
+                }
+                if ((!prefixNoNew.isEmpty() && prefixNoNew.startsWith(a))
+                        || (!fullNoNew.isEmpty() && fullNoNew.startsWith(a))) {
+                    startsWithAnchor = a;
+                    matchedPrefixText = !prefixNoNew.isEmpty() ? prefixNoNew : fullNoNew;
                     break;
                 }
             }
@@ -412,8 +463,8 @@ final class SearchResultSorter {
             tier = isMovie ? ResultTier.MAIN_MOVIE : (isSpecial ? ResultTier.MAIN_SPECIAL : ResultTier.MAIN_SERIES);
             groupKey = "";
         } else if (startsWithAnchor != null) {
-            String remainder = prefixCompact.length() >= startsWithAnchor.length()
-                    ? prefixCompact.substring(startsWithAnchor.length()) : "";
+            String remainder = matchedPrefixText.length() >= startsWithAnchor.length()
+                    ? matchedPrefixText.substring(startsWithAnchor.length()) : "";
             boolean isSpinOffBranch = remainder.startsWith("之");
             if (isMovie && !isSpinOffBranch) {
                 tier = ResultTier.MAIN_MOVIE;
@@ -423,14 +474,14 @@ final class SearchResultSorter {
                 groupKey = "";
             } else {
                 tier = ResultTier.SPIN_OFF;
-                groupKey = normalizedGroupKey(prefixCompact);
+                groupKey = normalizedGroupKey(prefixCompact, anchors);
             }
         } else if (containsAnchor != null) {
             tier = ResultTier.RELATED_CONTAINING;
-            groupKey = normalizedGroupKey(prefixCompact);
+            groupKey = normalizedGroupKey(prefixCompact, anchors);
         } else {
             tier = ResultTier.OTHER;
-            groupKey = normalizedGroupKey(prefixCompact);
+            groupKey = normalizedGroupKey(prefixCompact, anchors);
         }
 
         return new ParsedEntry(
@@ -447,9 +498,18 @@ final class SearchResultSorter {
         );
     }
 
-    private static String normalizedGroupKey(String prefixCompact) {
+    private static String normalizedGroupKey(String prefixCompact, List<String> anchors) {
         String stripped = SPECIAL_STRIP.matcher(MOVIE_STRIP.matcher(prefixCompact).replaceAll("")).replaceAll("");
-        return stripped.isEmpty() ? prefixCompact : stripped;
+        if (stripped.isEmpty()) stripped = prefixCompact;
+        // 子系列如「猎魔女团之星光征程 / 猎魔女团之无畏同行」统一按「之」前主干聚类（但不折叠直接挂在搜索锚点下的衍生剧，如「汪汪队之小砾与工程家族」）。
+        int zhi = stripped.indexOf('之');
+        if (zhi >= 3) {
+            String base = stripped.substring(0, zhi);
+            if (!anchors.contains(base)) {
+                return base;
+            }
+        }
+        return stripped;
     }
 
     static String normalizeText(String raw) {
@@ -480,9 +540,29 @@ final class SearchResultSorter {
         return hasLetter;
     }
 
+    private static String stripRemakePrefix(String compactText) {
+        if (compactText == null || compactText.length() < 4) return "";
+        if (compactText.startsWith("新版") || compactText.startsWith("全新")) {
+            String rem = compactText.substring(2);
+            return rem.length() >= 2 ? rem : "";
+        }
+        if (compactText.startsWith("重制版")) {
+            String rem = compactText.substring(3);
+            return rem.length() >= 2 ? rem : "";
+        }
+        if (compactText.startsWith("新") && !compactText.startsWith("新世纪")) {
+            char next = compactText.charAt(1);
+            if ("闻年娘婚生手星兵秀月锐疆加西德".indexOf(next) >= 0) return "";
+            String rem = compactText.substring(1);
+            return rem.length() >= 3 ? rem : "";
+        }
+        return "";
+    }
+
     private static String stripLanguageAndNoise(String input) {
         String text = PAREN_NOISE.matcher(input).replaceAll(" ");
         text = LANG_WORDS.matcher(text).replaceAll(" ");
+        text = EDITION_WORDS.matcher(text).replaceAll(" ");
         text = TRAILING_YEAR.matcher(text).replaceAll("");
         return text.replaceAll("\\s+", " ").trim();
     }
@@ -493,7 +573,7 @@ final class SearchResultSorter {
         return text.trim();
     }
 
-    private static boolean containsMovieKeyword(String text) {
+    static boolean containsMovieKeyword(String text) {
         for (String kw : MOVIE_KEYWORDS) {
             if (text.contains(kw)) return true;
         }

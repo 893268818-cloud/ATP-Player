@@ -42,6 +42,7 @@ final class SearchIndex {
     static final String[] STARTER_TITLES = {
             "汪汪队立大功", "汪汪队之小砾与工程家族", "超级飞侠", "海底小纵队", "小猪佩奇", "熊出没", "喜羊羊与灰太狼",
             "奥特曼", "猪猪侠", "宝宝巴士", "舒克贝塔", "名侦探柯南", "海贼王", "鬼灭之刃", "千与千寻", "龙猫",
+            "新世纪福音战士", "福音战士", "攻壳机动队",
             "疯狂动物城", "哪吒之魔童闹海", "哪吒之魔童降世", "长安三万里", "寻梦环游记", "玩具总动员", "冰雪奇缘",
             "庆余年", "三体", "繁花", "漫长的季节", "狂飙", "甄嬛传", "知否知否应是绿肥红瘦", "西游记", "武林外传",
             "猎魔人", "纸钞屋", "无耻之徒", "绝命毒师", "权力的游戏", "怪奇物语", "黑镜", "老友记", "生活大爆炸",
@@ -95,15 +96,18 @@ final class SearchIndex {
         }
     }
 
+    private static final java.util.regex.Pattern NON_ALNUM = java.util.regex.Pattern.compile("[^\\p{L}\\p{N}]");
+    record LocalLookup(String canonical, List<String> suggestions, List<Catalog.Title> matches) {}
     private record Entry(Catalog.Title title, Key key) {}
     private record Match(Entry entry, int score) {}
     private final Map<String, String> syllables = new LinkedHashMap<>();
     private final Map<Integer, String> preferred = new HashMap<>();
     private final Map<Integer, Set<Character>> initials = new HashMap<>();
     private final Map<Long, Entry> titles = new LinkedHashMap<>();
-    private final Map<String, Key> keyCache = new HashMap<>();
+    private volatile List<Entry> entriesSnapshot = Collections.emptyList();
+    private final Map<String, Key> keyCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicFile saved;
-    private boolean loaded;
+    private volatile boolean loaded;
 
     SearchIndex(Context context) {
         this.saved = new AtomicFile(new File(context.getCacheDir(), "tv-title-index.json"));
@@ -142,32 +146,58 @@ final class SearchIndex {
                 if (isUntrustedSupplemental(title)) continue;
                 titles.put(title.id(), new Entry(title, key(title.name())));
             }
+            entriesSnapshot = new ArrayList<>(titles.values());
         } catch (Exception ignored) {
             // 缓存可失效，重新浏览时会补回。
         }
     }
 
-    void seedIfAbsent(List<Catalog.Title> seeds) {
+    private void ensureLoaded() {
+        if (loaded) return;
         synchronized (this) {
             load();
+        }
+    }
+
+    void seedIfAbsent(List<Catalog.Title> seeds) {
+        if (seeds == null || seeds.isEmpty()) return;
+        Map<String, Key> precomputed = new HashMap<>(seeds.size());
+        for (Catalog.Title t : seeds) {
+            if (t != null) precomputed.put(t.name(), key(t.name()));
+        }
+        synchronized (this) {
+            load();
+            boolean changed = false;
             for (Catalog.Title title : seeds) {
-                if (!titles.containsKey(title.id())) {
-                    titles.put(title.id(), new Entry(title, key(title.name())));
+                if (title != null && !titles.containsKey(title.id())) {
+                    titles.put(title.id(), new Entry(title, precomputed.get(title.name())));
+                    changed = true;
                 }
+            }
+            if (changed) {
+                entriesSnapshot = new ArrayList<>(titles.values());
             }
         }
     }
 
     void remember(List<Catalog.Title> found) {
+        if (found == null || found.isEmpty()) return;
+        // 拼音键与正则规范化全部放在 synchronized 锁外预计算，绝不阻塞正在输入字母的检索线程
+        Map<String, Key> precomputed = new HashMap<>(found.size());
+        for (Catalog.Title t : found) {
+            if (t != null && !isUntrustedSupplemental(t)) {
+                precomputed.computeIfAbsent(t.name(), this::key);
+            }
+        }
         List<Catalog.Title> snapshot = null;
         synchronized (this) {
             load();
             boolean changed = false;
             for (Catalog.Title title : found) {
-                if (isUntrustedSupplemental(title)) continue;
+                if (title == null || isUntrustedSupplemental(title)) continue;
                 Entry previous = titles.get(title.id());
                 if (previous == null) {
-                    titles.put(title.id(), new Entry(title, key(title.name())));
+                    titles.put(title.id(), new Entry(title, precomputed.getOrDefault(title.name(), key(title.name()))));
                     changed = true;
                 } else if (!previous.title().equals(title)) {
                     // 绝不用 archive.org 慢图床或空海报覆盖已经升级好的竖版海报
@@ -183,17 +213,19 @@ final class SearchIndex {
                             title.sourceRef())
                             : title;
                     if (!previous.title().equals(merged)) {
-                        titles.put(title.id(), new Entry(merged, key(merged.name())));
+                        titles.put(title.id(), new Entry(merged, precomputed.getOrDefault(merged.name(), key(merged.name()))));
                         changed = true;
                     }
                 }
             }
             while (titles.size() > 3600) {
                 titles.remove(titles.keySet().iterator().next());
+                changed = true;
             }
             if (changed) {
+                entriesSnapshot = new ArrayList<>(titles.values());
                 snapshot = new ArrayList<>(titles.size());
-                for (Entry entry : titles.values()) {
+                for (Entry entry : entriesSnapshot) {
                     snapshot.add(entry.title());
                 }
             }
@@ -216,17 +248,19 @@ final class SearchIndex {
         }
     }
 
-    synchronized boolean hasIndex() {
-        load();
-        return titles.size() >= 200;
-    }
-
-    /** 返回适合电视展示的前排联想，查询可以是中文、全拼或首字母（主系列按季序排齐）。 */
-    synchronized List<String> suggestions(String draft) {
+    /** 无锁单次扫描完成「规范词解析 + 联想词 + 匹配片目」，把每次按键的 3~4 遍全表遍历压成 1 遍。 */
+    LocalLookup lookup(String draft) {
+        ensureLoaded();
+        List<Entry> snap = entriesSnapshot;
         String query = compact(draft);
-        boolean roman = query.matches("[a-z0-9]+");
-        String canonical = onlineQuery(draft);
+        if (query.isEmpty()) {
+            return new LocalLookup("", Collections.emptyList(), Collections.emptyList());
+        }
+        boolean roman = SearchResultSorter.isRomanized(query);
+        String canonical = onlineQueryFromSnapshot(draft, query, snap);
         boolean wantsEnglish = SearchResultSorter.prefersEnglish(draft);
+        String canonQuery = canonical.equals(draft) ? query : compact(canonical);
+
         Set<String> picks = new LinkedHashSet<>();
         for (Shortcut item : FAVORITES) {
             if (shortcutScore(item, query, roman) > 0) {
@@ -234,36 +268,60 @@ final class SearchIndex {
             }
         }
         for (String starter : STARTER_TITLES) {
-            if (!query.isEmpty() && key(starter).score(query, roman) > 0) {
+            if (key(starter).score(query, roman) > 0) {
                 picks.add(starter);
             }
         }
-        List<Catalog.Title> local = new ArrayList<>(matches(draft));
-        if (roman && !canonical.equals(draft)) {
-            Set<Long> seen = new LinkedHashSet<>();
-            for (Catalog.Title t : local) seen.add(t.id());
-            for (Catalog.Title t : matches(canonical)) {
-                if (seen.add(t.id())) local.add(t);
+
+        List<Match> scored = new ArrayList<>();
+        for (Entry entry : snap) {
+            int sc = entry.key().score(query, roman);
+            if (!canonQuery.equals(query) && !canonQuery.isEmpty()) {
+                int canonSc = entry.key().score(canonQuery, false);
+                if (canonSc > sc) sc = canonSc;
+            }
+            if (sc > 0) {
+                scored.add(new Match(entry, sc));
             }
         }
-        List<Catalog.Title> sorted = SearchResultSorter.sort(local, canonical, wantsEnglish);
-        for (Catalog.Title match : sorted) {
-            picks.add(match.name());
-            if (picks.size() >= 10) {
-                break;
-            }
+        scored.sort(Comparator.comparingInt(Match::score).reversed()
+                .thenComparingInt(item -> item.entry().key().name().length()));
+        List<Catalog.Title> matched = new ArrayList<>(Math.min(60, scored.size()));
+        for (Match m : scored) {
+            matched.add(m.entry().title());
+            if (matched.size() >= 60) break;
         }
-        return new ArrayList<>(picks);
+        List<Catalog.Title> sorted = SearchResultSorter.sort(matched, canonical, wantsEnglish);
+        for (Catalog.Title t : sorted) {
+            picks.add(t.name());
+            if (picks.size() >= 10) break;
+        }
+        return new LocalLookup(canonical, new ArrayList<>(picks), sorted);
+    }
+
+    boolean hasIndex() {
+        ensureLoaded();
+        return entriesSnapshot.size() >= 200;
+    }
+
+    /** 返回适合电视展示的前排联想，查询可以是中文、全拼或首字母（主系列按季序排齐）。 */
+    List<String> suggestions(String draft) {
+        return lookup(draft).suggestions();
     }
 
     /** 若首字母/别名唯一对应高频片名或已缓存片名，直接还原成中文关键词供片源检索。 */
-    synchronized String onlineQuery(String raw) {
+    String onlineQuery(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        ensureLoaded();
+        return onlineQueryFromSnapshot(raw, compact(SearchResultSorter.strippedBaseQuery(raw)), entriesSnapshot);
+    }
+
+    private String onlineQueryFromSnapshot(String raw, String keyStr, List<Entry> snap) {
         if (raw == null || raw.trim().isEmpty()) return "";
         String base = SearchResultSorter.strippedBaseQuery(raw);
         String canonical = SearchResultSorter.canonicalQuery(base);
         Shortcut sc = shortcut(base);
         if (sc != null) return sc.query();
-        String keyStr = compact(base);
         if (!canonical.equals(base) || keyStr.length() < 2 || !SearchResultSorter.isRomanized(keyStr)) {
             return canonical;
         }
@@ -273,9 +331,8 @@ final class SearchIndex {
         }
         if (exactStarters.size() == 1) return exactStarters.iterator().next();
         if (keyStr.length() >= 3) {
-            load();
             Set<String> exactIndexed = new LinkedHashSet<>();
-            for (Entry e : titles.values()) {
+            for (Entry e : snap) {
                 if (e.key().exact(keyStr)) exactIndexed.add(e.title().name());
             }
             if (exactIndexed.size() == 1) return exactIndexed.iterator().next();
@@ -283,13 +340,13 @@ final class SearchIndex {
         return canonical;
     }
 
-    synchronized List<Catalog.Title> matches(String draft) {
-        load();
+    List<Catalog.Title> matches(String draft) {
+        ensureLoaded();
         String query = compact(draft);
-        boolean roman = query.matches("[a-z0-9]+");
+        boolean roman = SearchResultSorter.isRomanized(query);
         List<Match> matches = new ArrayList<>();
         if (!query.isEmpty()) {
-            for (Entry entry : titles.values()) {
+            for (Entry entry : entriesSnapshot) {
                 int score = entry.key().score(query, roman);
                 if (score > 0) {
                     matches.add(new Match(entry, score));
@@ -385,7 +442,7 @@ final class SearchIndex {
         if (Build.VERSION.SDK_INT >= 29) {
             text = Simplified.convert(text);
         }
-        return text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        return NON_ALNUM.matcher(text.toLowerCase(Locale.ROOT)).replaceAll("");
     }
 
     @android.annotation.TargetApi(29)

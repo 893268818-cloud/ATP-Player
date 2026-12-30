@@ -70,8 +70,9 @@ import java.util.concurrent.Executors;
 @OptIn(markerClass = UnstableApi.class)
 final class PlayerScreen {
     private static final long[] MARQUEE_SAMPLE_DELAYS_MS = {900L, 2600L, 5500L, 10_500L, 18_500L};
-    private static final long HUD_AUTO_HIDE_MS = 5000L;
-    private static final long DRAWER_AUTO_HIDE_MS = 12_000L;
+    private static final long HUD_AUTO_HIDE_MS = 2200L;
+    private static final long HUD_QUICK_HIDE_MS = 1200L;
+    private static final long DRAWER_AUTO_HIDE_MS = 6500L;
     private static final long SCRUB_COMMIT_DELAY_MS = 650L;
     private static final long SCRUB_STREAK_WINDOW_MS = 750L;
 
@@ -125,11 +126,9 @@ final class PlayerScreen {
     private final TextView remainingTimeView;
     private final TextView totalTimeView;
 
-    // 底部精简操作按钮行
+    // 底部精简操作按钮行（6 个核心高频项，移除与进度条重复的 -15s/+15s）
     private final LinearLayout actionRow;
     private final Button playPauseBtn;
-    private final Button rewindBtn;
-    private final Button forwardBtn;
     private final Button lineBtn;
     private final Button shieldBtn;
     private final Button tracksBtn;
@@ -168,6 +167,7 @@ final class PlayerScreen {
     private long lastObservedPosMs = 0L;
     private long lastObservedDurMs = 0L;
     private Catalog.Stream activeStream;
+    private boolean activeUsingCleanProxy = false;
     private String activeLineName = "";
     private String activeAdSummary = "";
     private double activeMarqueeTopPct = 0.0;
@@ -235,6 +235,15 @@ final class PlayerScreen {
                  Catalog.Title title, Catalog.Episode episode, Catalog.Episode upcomingEpisode,
                  List<Catalog.Candidate> candidates, boolean automatic, long resumePositionMs,
                  ProgressSink progressSink, Runnable onNextEpisode, Runnable onClose) {
+        this(activity, ui, catalog, network, prefs, title, "", episode, upcomingEpisode,
+                candidates, automatic, resumePositionMs, progressSink, onNextEpisode, onClose);
+    }
+
+    PlayerScreen(Activity activity, TvUi ui, Catalog catalog, ExecutorService network,
+                 AdShieldPrefs prefs,
+                 Catalog.Title title, String seasonLabel, Catalog.Episode episode, Catalog.Episode upcomingEpisode,
+                 List<Catalog.Candidate> candidates, boolean automatic, long resumePositionMs,
+                 ProgressSink progressSink, Runnable onNextEpisode, Runnable onClose) {
         this.activity = activity;
         this.ui = ui;
         this.catalog = catalog;
@@ -299,7 +308,7 @@ final class PlayerScreen {
         topHeader.setPadding(ui.dp(48), ui.dp(28), ui.dp(48), ui.dp(16));
 
         LinearLayout titleCol = ui.column();
-        String headLabel = formatHeadline(title.name(), episode != null ? episode.name() : "");
+        String headLabel = formatHeadline(title.name(), seasonLabel, episode != null ? episode.name() : "");
         headerTitle = ui.text(headLabel, 21f, TvUi.INK, true);
         headerTitle.setSingleLine(true);
         headerTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -310,17 +319,17 @@ final class PlayerScreen {
         LinearLayout metaBadges = ui.row();
         metaBadges.setGravity(Gravity.CENTER_VERTICAL);
 
-        headerLineBadge = makeInfoBadge("", 0x85000000, 0x2EFFFFFF, 0xEBF6F7F9);
+        headerLineBadge = makeInfoBadge("", 0x85000000, 0xEBF6F7F9);
         headerLineBadge.setVisibility(View.GONE);
         metaBadges.addView(headerLineBadge);
 
-        headerResBadge = makeInfoBadge("", 0x85000000, 0x2EFFFFFF, 0xEBF6F7F9);
+        headerResBadge = makeInfoBadge("", 0x85000000, 0xEBF6F7F9);
         headerResBadge.setVisibility(View.GONE);
         LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
         resLp.leftMargin = ui.dp(8);
         metaBadges.addView(headerResBadge, resLp);
 
-        headerAdBadge = makeInfoBadge("", 0x8814120C, 0x4DF5B857, TvUi.GOLD);
+        headerAdBadge = makeInfoBadge("", 0x990D2434, TvUi.GOLD_BRIGHT);
         headerAdBadge.setVisibility(View.GONE);
         LinearLayout.LayoutParams adLp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
         adLp.leftMargin = ui.dp(8);
@@ -328,9 +337,10 @@ final class PlayerScreen {
 
         headerNextHint = ui.text(
                 upcomingEpisode != null ? "·  下一集 " + upcomingEpisode.name() : "",
-                12f, 0xC8F6F7F9, false);
+                12f, 0xDCF6F7F9, true);
         headerNextHint.setSingleLine(true);
         headerNextHint.setEllipsize(TextUtils.TruncateAt.END);
+        headerNextHint.setShadowLayer(ui.dpf(6f), 0f, ui.dpf(1.5f), 0xDD000000);
         headerNextHint.setVisibility(upcomingEpisode != null ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams nhLp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
         nhLp.leftMargin = ui.dp(10);
@@ -341,7 +351,7 @@ final class PlayerScreen {
 
         headerHintPill = ui.text("← → 调节进度 · ↓ 功能栏 · 返回隐藏", 11.5f, 0xCCF6F7F9, false);
         headerHintPill.setPadding(ui.dp(13), ui.dp(6), ui.dp(13), ui.dp(6));
-        headerHintPill.setBackground(ui.squircleOutline(0x94000000, 0x26FFFFFF, 0.9f, 14f));
+        headerHintPill.setBackground(ui.squircle(0x88000000, TvUi.RADIUS_BUTTON));
         LinearLayout.LayoutParams hpLp = new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP);
         hpLp.leftMargin = ui.dp(18);
         hpLp.topMargin = ui.dp(2);
@@ -353,10 +363,11 @@ final class PlayerScreen {
         LinearLayout bottomDeck = ui.column();
         bottomDeck.setPadding(ui.dp(48), ui.dp(12), ui.dp(48), ui.dp(28));
 
-        // 内联磨砂玻璃抽屉（默认收起，点击线路 / 去广告 / 音画字幕时原地展开，零弹窗打断）
+        // 内联磨砂玻璃抽屉（无边框深底 + 柔和投影，点击线路 / 去广告 / 音画字幕时原地展开）
         drawerCard = ui.column();
         drawerCard.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
-        drawerCard.setBackground(ui.squircleOutline(0xE810131B, 0x2BFFFFFF, 1f, 15f));
+        drawerCard.setBackground(ui.squircle(TvUi.DIALOG_BG, TvUi.RADIUS_PANEL));
+        drawerCard.setElevation(ui.dpf(16f));
         drawerCard.setVisibility(View.GONE);
 
         drawerTitleView = ui.text("", 13f, TvUi.INK, true);
@@ -365,12 +376,13 @@ final class PlayerScreen {
 
         HorizontalScrollView drawerScroll = new HorizontalScrollView(ui.context());
         drawerScroll.setHorizontalScrollBarEnabled(false);
-        drawerScroll.setClipChildren(false);
-        drawerScroll.setClipToPadding(false);
+        drawerScroll.setClipChildren(true);
+        drawerScroll.setClipToPadding(true);
         drawerItemsRow = ui.row();
-        drawerItemsRow.setPadding(ui.dp(2), ui.dp(4), ui.dp(4), ui.dp(4));
+        drawerItemsRow.setPadding(ui.dp(2), ui.dp(4), ui.dp(24), ui.dp(4));
         drawerScroll.addView(drawerItemsRow, new FrameLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP));
-        drawerCard.addView(drawerScroll, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
+        drawerCard.addView(new Squircle.EdgeFadeHost(ui.context(), drawerScroll, ui.dp(24)),
+                new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
 
         LinearLayout.LayoutParams drawerLp = new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP);
         drawerLp.bottomMargin = ui.dp(10);
@@ -413,19 +425,13 @@ final class PlayerScreen {
         timeRow.addView(totalTimeView);
         bottomDeck.addView(timeRow, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
 
-        // 底部精简操作按钮行（全员统一单色符号 + 一致连续圆角胶囊，零彩色卡通 Emoji）
+        // 底部精简操作按钮行（6 枚核心单色胶囊：暂停 / 线路 / 去广告 / 音画字幕 / 连播 / 下一集，快进快退由上方进度条直控）
         actionRow = ui.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
         actionRow.setPadding(0, ui.dp(2), 0, ui.dp(2));
 
         playPauseBtn = makeHudPill("❚❚  暂停", true, this::togglePauseFromControl);
         actionRow.addView(playPauseBtn);
-
-        rewindBtn = makeHudPill("↺  -15s", false, () -> stepScrub(false, false));
-        addActionPill(rewindBtn);
-
-        forwardBtn = makeHudPill("↻  +15s", false, () -> stepScrub(true, false));
-        addActionPill(forwardBtn);
 
         lineBtn = makeHudPill("线路", false, () -> toggleDrawer(DrawerType.LINES));
         addActionPill(lineBtn);
@@ -458,20 +464,22 @@ final class PlayerScreen {
 
         root.addView(hudOverlay, new FrameLayout.LayoutParams(TvUi.MATCH, TvUi.MATCH));
 
-        // 4) 右上角盾牌轻提示胶囊（对齐 Apple TV PlaybackScreen.swift:318）
+        // 4) 右上角盾牌轻提示胶囊（无多余边框，靠深底与柔和投影浮起）
         noticeToast = ui.text("", 12.5f, TvUi.INK, true);
         noticeToast.setPadding(ui.dp(15), ui.dp(8), ui.dp(15), ui.dp(8));
-        noticeToast.setBackground(ui.squircleOutline(0xE212141B, 0x52F5B857, 1f, 16f));
+        noticeToast.setBackground(ui.squircle(0xEB131822, TvUi.RADIUS_PANEL));
+        noticeToast.setElevation(ui.dpf(12f));
         noticeToast.setVisibility(View.GONE);
         FrameLayout.LayoutParams nLp = new FrameLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP, Gravity.TOP | Gravity.END);
         nLp.setMargins(0, ui.dp(28), ui.dp(44), 0);
         root.addView(noticeToast, nLp);
 
-        // 5) 中央 Apple TV 风格磨砂加载胶囊
+        // 5) 中央 Apple TV 风格无边框加载胶囊
         loadingPill = ui.row();
         loadingPill.setGravity(Gravity.CENTER_VERTICAL);
         loadingPill.setPadding(ui.dp(22), ui.dp(14), ui.dp(24), ui.dp(14));
-        loadingPill.setBackground(ui.squircleOutline(0xED12151D, 0x2EFFFFFF, 1f, 22f));
+        loadingPill.setBackground(ui.squircle(0xEE131822, TvUi.RADIUS_PANEL));
+        loadingPill.setElevation(ui.dpf(16f));
         ProgressBar spinner = new ProgressBar(ui.context());
         loadingPill.addView(spinner, new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
         ui.hgap(loadingPill, 12);
@@ -481,11 +489,12 @@ final class PlayerScreen {
         loadingPill.addView(loadingText, new LinearLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP));
         root.addView(loadingPill, new FrameLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP, Gravity.CENTER));
 
-        // 6) 中央错误面板（对齐 Apple TV PlaybackScreen 错误卡片）
+        // 6) 中央无边框错误面板（对齐 Apple TV PlaybackScreen 错误卡片）
         errorPanel = ui.column();
         errorPanel.setGravity(Gravity.CENTER_HORIZONTAL);
         errorPanel.setPadding(ui.dp(34), ui.dp(28), ui.dp(34), ui.dp(28));
-        errorPanel.setBackground(ui.squircleOutline(0xF412151D, 0x33FFFFFF, 1f, 18f));
+        errorPanel.setBackground(ui.squircle(TvUi.DIALOG_BG, TvUi.RADIUS_PANEL));
+        errorPanel.setElevation(ui.dpf(24f));
         errorPanel.setVisibility(View.GONE);
         TextView errTitle = ui.text(headLabel, 17f, TvUi.INK, true);
         errTitle.setGravity(Gravity.CENTER);
@@ -508,7 +517,7 @@ final class PlayerScreen {
         errBtns.addView(errorRetryBtn);
         if (upcomingEpisode != null && onNextEpisode != null) {
             ui.hgap(errBtns, 10);
-            Button errNext = ui.button("播放下一集", () -> {
+            Button errNext = ui.panelButton("播放下一集", () -> {
                 cancelAutoNext();
                 onNextEpisode.run();
             });
@@ -516,16 +525,17 @@ final class PlayerScreen {
             errBtns.addView(errNext);
         }
         ui.hgap(errBtns, 10);
-        Button errBack = ui.button("返回选集", this::close);
+        Button errBack = ui.panelButton("返回选集", this::close);
         errBack.setFocusableInTouchMode(true);
         errBtns.addView(errBack);
         errorPanel.addView(errBtns);
         root.addView(errorPanel, new FrameLayout.LayoutParams(TvUi.WRAP, TvUi.WRAP, Gravity.CENTER));
 
-        // 7) 右下角 Apple TV 风格 3 秒自动连播浮卡
+        // 7) 右下角 Apple TV 风格 3 秒自动连播浮卡（无边框实底 + 柔和投影）
         autoNextCard = ui.column();
         autoNextCard.setPadding(ui.dp(22), ui.dp(18), ui.dp(22), ui.dp(16));
-        autoNextCard.setBackground(ui.squircleOutline(0xF212151D, 0x42FFFFFF, 1f, 16f));
+        autoNextCard.setBackground(ui.squircle(TvUi.DIALOG_BG, TvUi.RADIUS_PANEL));
+        autoNextCard.setElevation(ui.dpf(24f));
         autoNextCard.setVisibility(View.GONE);
         autoNextHeaderText = ui.text("即将播放下一集 · 3 秒", 13.5f, TvUi.GOLD, true);
         autoNextCard.addView(autoNextHeaderText);
@@ -545,7 +555,7 @@ final class PlayerScreen {
         autoNextPlayNowBtn.setMinimumHeight(ui.dp(36));
         anRow.addView(autoNextPlayNowBtn);
         ui.hgap(anRow, 8);
-        autoNextCancelBtn = ui.button("取消", this::cancelAutoNext);
+        autoNextCancelBtn = ui.panelButton("取消", this::cancelAutoNext);
         autoNextCancelBtn.setFocusableInTouchMode(true);
         autoNextCancelBtn.setMinHeight(ui.dp(36));
         autoNextCancelBtn.setMinimumHeight(ui.dp(36));
@@ -813,7 +823,8 @@ final class PlayerScreen {
         } else {
             player.play();
             refreshActionButtonStates();
-            revealHud(scrubberView, true);
+            revealHud(scrubberView, false);
+            resetAutoHideIfPlaying(HUD_QUICK_HIDE_MS);
         }
     }
 
@@ -824,7 +835,7 @@ final class PlayerScreen {
             cancelPendingHudHide();
         } else {
             player.play();
-            resetAutoHideIfPlaying();
+            resetAutoHideIfPlaying(HUD_QUICK_HIDE_MS);
         }
         refreshActionButtonStates();
         refreshHudPlaybackMetrics();
@@ -879,7 +890,7 @@ final class PlayerScreen {
         consecutiveScrubCount = 0;
         refreshHudPlaybackMetrics();
         refreshScrubHintText();
-        resetAutoHideIfPlaying();
+        resetAutoHideIfPlaying(HUD_QUICK_HIDE_MS);
     }
 
     private void cancelScrubPreview() {
@@ -904,6 +915,7 @@ final class PlayerScreen {
         refreshHudPlaybackMetrics();
         refreshScrubHintText();
         refreshTopKeyHint();
+        syncNoticeToastOffset();
 
         if (!wasVisible) {
             hudOverlay.setVisibility(View.VISIBLE);
@@ -926,6 +938,7 @@ final class PlayerScreen {
         cancelPendingHudHide();
         if (!hudVisible) return;
         hudVisible = false;
+        syncNoticeToastOffset();
         activeDrawer = DrawerType.NONE;
         drawerCard.setVisibility(View.GONE);
         updateBottomScrimHeight();
@@ -933,15 +946,25 @@ final class PlayerScreen {
         main.removeCallbacks(hudTick);
 
         hudOverlay.animate().cancel();
-        hudOverlay.animate().alpha(0f).setDuration(200)
-                .withEndAction(() -> {
-                    if (!hudVisible) hudOverlay.setVisibility(View.GONE);
-                })
-                .start();
+        if (ui.reduceMotion()) {
+            hudOverlay.setAlpha(0f);
+            hudOverlay.setVisibility(View.GONE);
+        } else {
+            hudOverlay.animate().alpha(0f).setDuration(130)
+                    .withEndAction(() -> {
+                        if (!hudVisible) hudOverlay.setVisibility(View.GONE);
+                    })
+                    .start();
+        }
         root.post(root::requestFocus);
     }
 
     private void resetAutoHideIfPlaying() {
+        long delay = activeDrawer != DrawerType.NONE ? DRAWER_AUTO_HIDE_MS : HUD_AUTO_HIDE_MS;
+        resetAutoHideIfPlaying(delay);
+    }
+
+    private void resetAutoHideIfPlaying(long customDelayMs) {
         cancelPendingHudHide();
         if (!hudVisible || isPlayerPaused() || scrubPreviewMs != null) return;
         pendingHudHide = () -> {
@@ -949,7 +972,7 @@ final class PlayerScreen {
                 hideHud();
             }
         };
-        long delay = activeDrawer != DrawerType.NONE ? DRAWER_AUTO_HIDE_MS : HUD_AUTO_HIDE_MS;
+        long delay = activeDrawer != DrawerType.NONE ? DRAWER_AUTO_HIDE_MS : customDelayMs;
         main.postDelayed(pendingHudHide, delay);
     }
 
@@ -1167,7 +1190,7 @@ final class PlayerScreen {
     }
 
     private void addDrawerPill(String label, boolean selected, Runnable action) {
-        Button b = ui.button(label, action);
+        Button b = ui.panelButton(label, action);
         b.setFocusable(true);
         b.setFocusableInTouchMode(true);
         ui.sp(b, 12.5f);
@@ -1190,9 +1213,12 @@ final class PlayerScreen {
         b.setPadding(ui.dp(14), ui.dp(5), ui.dp(14), ui.dp(5));
         if (primary) {
             android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
-            bg.addState(new int[]{android.R.attr.state_focused}, ui.squircle(TvUi.FOCUS_BG, 11f));
-            bg.addState(new int[]{}, ui.squircleOutline(0x3DFFFFFF, 0x62FFFFFF, 1f, 11f));
+            bg.addState(new int[]{android.R.attr.state_focused}, ui.primaryFocusBackground(TvUi.RADIUS_BUTTON));
+            bg.addState(new int[]{}, ui.primaryRestBackground(TvUi.RADIUS_BUTTON));
             b.setBackground(bg);
+            b.setTextColor(new android.content.res.ColorStateList(new int[][]{
+                    {android.R.attr.state_focused}, {}
+            }, new int[]{TvUi.FOCUS_INK, TvUi.INK}));
         }
         View.OnFocusChangeListener prev = b.getOnFocusChangeListener();
         b.setOnFocusChangeListener((v, hasFocus) -> {
@@ -1211,11 +1237,11 @@ final class PlayerScreen {
         actionRow.addView(b, lp);
     }
 
-    private TextView makeInfoBadge(String text, int bgColor, int borderColor, int textColor) {
+    private TextView makeInfoBadge(String text, int bgColor, int textColor) {
         TextView tv = ui.text(text, 11f, textColor, true);
         tv.setSingleLine(true);
         tv.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3));
-        tv.setBackground(ui.squircleOutline(bgColor, borderColor, 0.85f, 7f));
+        tv.setBackground(ui.squircle(bgColor, TvUi.RADIUS_BADGE));
         return tv;
     }
 
@@ -1256,6 +1282,8 @@ final class PlayerScreen {
             bubbleClock = bubbleClock + "  " + (sec > 0 ? "+" + sec + "s" : sec + "s");
         }
         scrubberView.updateState(progressRatio, bufferedRatio, bubbleClock, scrubPreviewMs != null);
+        scrubberView.setContentDescription("播放进度，当前 " + formatPlaybackClock(posMs)
+                + (durMs > 0 ? "，总时长 " + formatPlaybackClock(durMs) : ""));
 
         currentTimeView.setText(formatPlaybackClock(posMs));
         currentTimeView.setTextColor((scrubberView.hasFocus() || scrubPreviewMs != null) ? TvUi.GOLD : TvUi.INK);
@@ -1372,8 +1400,8 @@ final class PlayerScreen {
                 refreshActionButtonStates();
                 if (!isPlaying && playbackStarted && !fatalErrorVisible && !autoNextActive && isPlayerPaused()) {
                     revealHud(playPauseBtn, false);
-                } else if (isPlaying && hudVisible) {
-                    resetAutoHideIfPlaying();
+                } else if (isPlaying && hudVisible && pendingHudHide == null) {
+                    resetAutoHideIfPlaying(HUD_QUICK_HIDE_MS);
                 }
             }
 
@@ -1414,6 +1442,13 @@ final class PlayerScreen {
                 long dur = player != null ? Math.max(0L, player.getDuration()) : lastObservedDurMs;
                 if (playbackStarted && isNearEnd(cur, lastObservedPosMs, dur)) {
                     handleEpisodeEnded();
+                    return;
+                }
+                if (activeUsingCleanProxy && activeStream != null) {
+                    activeUsingCleanProxy = false;
+                    long seekTo = Math.max(0L, cur > 3000L ? cur : lastObservedPosMs);
+                    showNotice("去广告播放异常，正在回退原流继续播放…");
+                    startStream(new HLSAdFilter.PreparedStream(activeStream.uri(), activeStream.uri(), null, false), seekTo);
                     return;
                 }
                 if (automatic && candidateIndex < candidates.size()) {
@@ -1490,7 +1525,8 @@ final class PlayerScreen {
                     if (automatic && candidateIndex < candidates.size()) {
                         tryNextCandidate();
                     } else {
-                        showFatalError("线路「" + cand.line() + "」不可用：" + e.getMessage());
+                        String reason = Catalog.friendlyErrorMessage(e);
+                        showFatalError("线路「" + cand.line() + "」不可用：" + reason);
                     }
                 });
             }
@@ -1500,6 +1536,7 @@ final class PlayerScreen {
     private void startStream(HLSAdFilter.PreparedStream prepared, long seekMs) {
         if (closed || player == null) return;
         String playUrl = prepared.playURL().toString();
+        activeUsingCleanProxy = playUrl.startsWith("http://127.0.0.1");
         boolean isHls = (activeStream != null && activeStream.hls())
                 || playUrl.toLowerCase(Locale.ROOT).contains(".m3u8");
 
@@ -1508,11 +1545,10 @@ final class PlayerScreen {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(8000)
                 .setReadTimeoutMs(10_000);
-        if (!playUrl.startsWith("http://127.0.0.1")) {
-            Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("Referer", Catalog.BASE.toString());
-            httpFactory.setDefaultRequestProperties(headers);
-        }
+        // 即使清单来自本地 127.0.0.1 代理，ExoPlayer 仍复用此工厂请求远端 CDN 分片，必须保留 Referer。
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Referer", Catalog.BASE.toString());
+        httpFactory.setDefaultRequestProperties(headers);
 
         MediaItem mediaItem = MediaItem.fromUri(Uri.parse(playUrl));
         MediaSource source = isHls
@@ -1523,6 +1559,7 @@ final class PlayerScreen {
         if (seekMs >= 3000L) {
             player.seekTo(seekMs);
         }
+        loadingText.setText("正在缓冲影片…");
         player.prepare();
         player.setPlayWhenReady(true);
 
@@ -1712,8 +1749,20 @@ final class PlayerScreen {
         });
     }
 
+    private void syncNoticeToastOffset() {
+        ViewGroup.LayoutParams raw = noticeToast.getLayoutParams();
+        if (raw instanceof FrameLayout.LayoutParams lp) {
+            int wantTop = ui.dp(hudVisible ? 68 : 28);
+            if (lp.topMargin != wantTop) {
+                lp.topMargin = wantTop;
+                noticeToast.setLayoutParams(lp);
+            }
+        }
+    }
+
     private void showNotice(String message) {
         if (closed || message == null || message.isEmpty()) return;
+        syncNoticeToastOffset();
         noticeToast.setText("✓  " + message);
         noticeToast.setVisibility(View.VISIBLE);
         noticeToast.setAlpha(0f);
@@ -1729,7 +1778,10 @@ final class PlayerScreen {
         fatalErrorVisible = true;
         hideHud();
         loadingPill.setVisibility(View.GONE);
-        errorMessageView.setText(msg);
+        String text = (msg == null || msg.trim().isEmpty())
+                ? "当前视频暂时无法播放，请重试或返回选集切换线路。"
+                : msg;
+        errorMessageView.setText(text);
         errorPanel.setVisibility(View.VISIBLE);
         errorRetryBtn.post(errorRetryBtn::requestFocus);
     }
@@ -1769,11 +1821,23 @@ final class PlayerScreen {
     }
 
     static String formatHeadline(String showTitle, String epName) {
+        return formatHeadline(showTitle, "", epName);
+    }
+
+    /** 播放器顶部标题：当片名未含季号（如《汪汪队之小砾与工程家族》《模范出租车》）且识别出多季季号时自动补显示「第 X 季」。 */
+    static String formatHeadline(String showTitle, String seasonLabel, String epName) {
         String cleanTitle = showTitle != null ? showTitle.trim() : "";
+        String cleanSeason = seasonLabel != null ? seasonLabel.trim() : "";
         String cleanEp = epName != null ? epName.trim() : "";
-        if (cleanEp.isEmpty() || "正片".equals(cleanEp) || cleanEp.equals(cleanTitle)) return cleanTitle;
+        String displayTitle = cleanTitle;
+        if (!cleanSeason.isEmpty() && !cleanTitle.isEmpty()
+                && OnlineMetadataEnricher.parseSeasonNumber(cleanTitle) == 0
+                && !cleanTitle.contains(cleanSeason)) {
+            displayTitle = cleanTitle + " · " + cleanSeason;
+        }
+        if (cleanEp.isEmpty() || "正片".equals(cleanEp) || cleanEp.equals(cleanTitle)) return displayTitle;
         if (cleanTitle.isEmpty() || cleanEp.startsWith(cleanTitle)) return cleanEp;
-        return cleanTitle + " · " + cleanEp;
+        return displayTitle + " · " + cleanEp;
     }
 
     static String formatResolutionBadge(int width, int height) {
@@ -1789,12 +1853,10 @@ final class PlayerScreen {
 
     private final class TvScrubberView extends View {
         private final Paint trackBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint trackBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bufferedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint progressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint thumbShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint thumbFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint thumbRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bubbleShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bubbleFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bubbleTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1817,9 +1879,6 @@ final class PlayerScreen {
             setClickable(true);
 
             trackBgPaint.setStyle(Paint.Style.FILL);
-            trackBorderPaint.setStyle(Paint.Style.STROKE);
-            trackBorderPaint.setStrokeWidth(ui.dpf(1f));
-            trackBorderPaint.setColor(0x99FFFFFF);
 
             bufferedPaint.setStyle(Paint.Style.FILL);
             bufferedPaint.setColor(0x46FFFFFF);
@@ -1830,8 +1889,6 @@ final class PlayerScreen {
             thumbShadowPaint.setColor(0x66000000);
             thumbFillPaint.setStyle(Paint.Style.FILL);
             thumbFillPaint.setColor(Color.WHITE);
-            thumbRingPaint.setStyle(Paint.Style.STROKE);
-            thumbRingPaint.setColor(0xFFF5A623);
 
             bubbleShadowPaint.setStyle(Paint.Style.FILL);
             bubbleShadowPaint.setColor(0x55000000);
@@ -1905,7 +1962,7 @@ final class PlayerScreen {
                 lastShaderW = w;
                 progressPaint.setShader(new LinearGradient(
                         barLeft, trackCy, barRight, trackCy,
-                        new int[]{0xFFF8BD3A, 0xFFEC9316},
+                        new int[]{TvUi.GOLD_BRIGHT, TvUi.GOLD_FILL},
                         null, Shader.TileMode.CLAMP));
             }
 
@@ -1929,13 +1986,10 @@ final class PlayerScreen {
                 canvas.drawText(bubbleText, bx, textY, bubbleTextPaint);
             }
 
-            // 2) 轨道底轨（胶囊纯圆弧）
+            // 2) 轨道底轨（胶囊纯圆弧，无多余描边）
             trackBgPaint.setColor(active ? 0x58FFFFFF : 0x3AFFFFFF);
             trackRect.set(barLeft, trackTop, barRight, trackBottom);
             canvas.drawRoundRect(trackRect, trackR, trackR, trackBgPaint);
-            if (active) {
-                canvas.drawRoundRect(trackRect, trackR, trackR, trackBorderPaint);
-            }
 
             // 3) 缓冲轨道
             if (bufferedRatio > progressRatio + 0.005f) {
@@ -1944,20 +1998,18 @@ final class PlayerScreen {
                 canvas.drawRoundRect(bufRect, trackR, trackR, bufferedPaint);
             }
 
-            // 4) 暖琥珀金已播轨道
+            // 4) 极光冰蓝已播轨道
             if (progressRatio > 0.001f) {
                 float progRight = Math.min(barRight, Math.max(barLeft + trackH, thumbX));
                 progRect.set(barLeft, trackTop, progRight, trackBottom);
                 canvas.drawRoundRect(progRect, trackR, trackR, progressPaint);
             }
 
-            // 5) 纯正圆进度游标（严禁压成方形超椭圆）
+            // 5) 纯正圆进度游标（无杂边、严禁压成方形超椭圆）
             float thumbR = active ? ui.dpf(9.5f) : ui.dpf(6f);
             float clampedThumbX = Math.min(Math.max(thumbX, barLeft + thumbR * 0.5f), barRight - thumbR * 0.5f);
             canvas.drawCircle(clampedThumbX, trackCy + ui.dpf(1.5f), thumbR + ui.dpf(1.5f), thumbShadowPaint);
             canvas.drawCircle(clampedThumbX, trackCy, thumbR, thumbFillPaint);
-            thumbRingPaint.setStrokeWidth(active ? ui.dpf(2.5f) : ui.dpf(1.5f));
-            canvas.drawCircle(clampedThumbX, trackCy, thumbR - thumbRingPaint.getStrokeWidth() * 0.5f, thumbRingPaint);
         }
     }
 }

@@ -58,11 +58,27 @@ final class EnglishSources {
             String base = SearchResultSorter.strippedBaseQuery(rawQuery);
             String q = SearchResultSorter.compact(base);
             if (q.isEmpty()) return SearchResultSorter.prefersEnglish(rawQuery);
-            String n = SearchResultSorter.compact(name);
-            if (n.contains(q)) return true;
+            if (matchesSingleToken(q)) return true;
+            String[] tokens = base.split("\\s+");
+            if (tokens.length > 1) {
+                int nonEmpty = 0;
+                for (String tok : tokens) {
+                    String tk = SearchResultSorter.compact(tok);
+                    if (tk.isEmpty()) continue;
+                    nonEmpty++;
+                    if (!matchesSingleToken(tk)) return false;
+                }
+                return nonEmpty > 1;
+            }
+            return false;
+        }
+
+        private boolean matchesSingleToken(String token) {
+            if (token.isEmpty()) return false;
+            if (SearchResultSorter.compact(name).contains(token)) return true;
             for (String a : aliases) {
                 String ak = SearchResultSorter.compact(a);
-                if (!ak.isEmpty() && (ak.contains(q) || q.contains(ak))) {
+                if (!ak.isEmpty() && ak.contains(token)) {
                     return true;
                 }
             }
@@ -80,6 +96,13 @@ final class EnglishSources {
             new MacCMSEndpoint("modu", "魔都", "https://caiji.moduapi.cc/api.php/provide/vod/", 100_000_000L, new String[]{"modum3u8", "m3u8"}),
             new MacCMSEndpoint("guangsu", "光速", "https://api.guangsuapi.com/api.php/provide/vod/", 200_000_000L, new String[]{"gsm3u8", "m3u8"}),
             new MacCMSEndpoint("subo", "速播", "https://subocaiji.com/api.php/provide/vod/", 300_000_000L, new String[]{"subm3u8", "m3u8"})
+    };
+
+    /** 主源遇到「仅限手机 App 观看」拦截时的公开备用源（均经实机核验直连 HTTPS 200 且流媒体 CDN 可达）。 */
+    static final MacCMSEndpoint[] GENERAL_FALLBACK_ENDPOINTS = {
+            ENDPOINTS[0], // 魔都 caiji.moduapi.cc
+            ENDPOINTS[1], // 光速 api.guangsuapi.com
+            new MacCMSEndpoint("hhzy", "豪华", "https://hhzyapi.com/api.php/provide/vod/", 500_000_000L, new String[]{"hhm3u8", "m3u8"})
     };
 
     /** 只用于下方“已听音核验”条目的采集站，不参与泛搜索（其余条目语言标注不可信）。 */
@@ -159,28 +182,32 @@ final class EnglishSources {
                     concat(PAW_ALIASES, "汪汪队立大功第二季"),
                     "https://www.mdzypic.com/upload/vod/20230811-1/2cd0eae6587fcffb89491e888abeb060.jpg"),
             new ArchiveEntry(
-                    400_000_111L, "verified:paw-movie-1", "maccms:360:70703", "",
+                    400_000_111L, "verified:paw-movie-1",
+                    "maccms:360:70703|direct:https://vod1.maowushi.com/20250106/IZkEuC89/index.m3u8", "",
                     "汪汪队立大功大电影 英文版", "电影 · 英文原声（已核验）",
                     "PAW Patrol: The Movie（2021）英文原声版，音频已核验为英语。",
                     "2021 · 电影 · 英语原声 · 已核验",
                     concat(PAW_ALIASES, "汪汪队立大功大电影", "PAW Patrol The Movie"),
                     "https://www.imgzy360.com:7788/upload/vod/20250109-1/43009a65514d6e05f2f5c5d60baea568.jpg"),
             new ArchiveEntry(
-                    400_000_112L, "verified:paw-movie-2", "maccms:360:57458", "",
+                    400_000_112L, "verified:paw-movie-2",
+                    "maccms:360:57458|direct:https://vod2.maowushi.com/20240504/vAfLsqYl/index.m3u8|direct:https://play.modujx10.com/20240327/nte5wp2z/index.m3u8", "",
                     "汪汪队立大功大电影2：超能大冒险 英文版", "电影 · 英文原声（已核验）",
                     "PAW Patrol: The Mighty Movie（2023）英文原声版，音频已核验为英语。",
                     "2023 · 电影 · 英语原声 · 已核验",
                     concat(PAW_ALIASES, "汪汪队立大功大电影2", "超能大冒险", "The Mighty Movie"),
                     "https://www.imgzy360.com:7788/upload/vod/20240504-1/819d04bcfbef66e16b1ee5750550e890.jpg"),
             new ArchiveEntry(
-                    400_000_113L, "verified:paw-mighty-pups", "maccms:360:70704", "",
+                    400_000_113L, "verified:paw-mighty-pups",
+                    "maccms:360:70704|direct:https://vod1.maowushi.com/20250106/nR9pKPCy/index.m3u8", "",
                     "汪汪队立大功之超能救援 英文版", "电影 · 英文原声（已核验）",
                     "PAW Patrol: Mighty Pups 英文原声版，音频已核验为英语。",
                     "2018 · 电影 · 英语原声 · 已核验",
                     concat(PAW_ALIASES, "超能救援", "Mighty Pups"),
                     "https://www.imgzy360.com:7788/upload/vod/20250109-1/b8f47b016ae1a06822c9b9a835d6a61c.jpg"),
             new ArchiveEntry(
-                    400_000_114L, "verified:paw-big-truck", "maccms:360:58936", "",
+                    400_000_114L, "verified:paw-big-truck",
+                    "maccms:360:58936|direct:https://vod2.maowushi.com/20240625/KVZFCj0C/index.m3u8", "",
                     "汪汪队立大功之勇敢大营救 英文版", "电影 · 英文原声（已核验）",
                     "汪汪队立大功之勇敢大营救英文原声版，音频已核验为英语。",
                     "2022 · 电影 · 英语原声 · 已核验",
@@ -212,27 +239,74 @@ final class EnglishSources {
         return false;
     }
 
-    /** 从核验过的国内采集站条目加载选集（主站失败则依次尝试备用站）。 */
+    /** 从已核验条目的 identifier 中提取内置直链备用地址（形如 |direct:https://...）。 */
+    static List<Catalog.Line> parseDirectFallbackLines(String identifier, String titleName) {
+        List<Catalog.Line> out = new ArrayList<>();
+        if (identifier == null || identifier.isEmpty()) return out;
+        String body = identifier.startsWith("maccms:") ? identifier.substring("maccms:".length()) : identifier;
+        int idx = 0;
+        for (String part : body.split("\\|")) {
+            if (!part.startsWith("direct:")) continue;
+            String rawUrl = part.substring("direct:".length()).trim();
+            if (!rawUrl.startsWith("https://")) continue;
+            try {
+                URI uri = URI.create(rawUrl);
+                idx++;
+                String lineName = idx == 1 ? "高清直连 · 英文原声" : ("备用直连 " + idx + " · 英文原声");
+                String epLabel = (titleName != null && !titleName.isEmpty()) ? titleName : "正片";
+                out.add(new Catalog.Line(lineName, Collections.singletonList(new Catalog.Episode(uri, epLabel))));
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** 从核验过的国内采集站条目加载选集（主站失败或 DNS 被拦时自动跳过并回落至已核验直链/备用站）。 */
     private static Catalog.Detail loadCuratedMacCMS(ArchiveEntry entry) throws IOException {
         List<Catalog.Line> lines = new ArrayList<>();
+        List<Catalog.Line> directLines = parseDirectFallbackLines(entry.identifier(), entry.name());
+        java.util.Set<String> seenFirstUrls = new java.util.HashSet<>();
         IOException last = null;
-        for (String part : entry.identifier().substring("maccms:".length()).split("\\|")) {
+        long now = System.currentTimeMillis();
+        String body = entry.identifier().substring("maccms:".length());
+        String[] parts = body.split("\\|");
+
+        for (String part : parts) {
+            if (part.startsWith("direct:")) continue;
             String[] kv = part.split(":", 2);
             MacCMSEndpoint ep = kv.length == 2 ? endpointByKey(kv[0]) : null;
             if (ep == null) continue;
+            Long cool = ENDPOINT_COOLDOWN.get(ep.key());
+            if (cool != null && cool > now && (!lines.isEmpty() || !directLines.isEmpty())) {
+                continue;
+            }
             try {
                 for (Catalog.Line l : loadMacCMSDetail(ep, kv[1]).lines()) {
                     lines.add(new Catalog.Line(ep.label() + " · 英文原声", l.episodes()));
+                    if (!l.episodes().isEmpty()) {
+                        seenFirstUrls.add(l.episodes().get(0).address().toString());
+                    }
                 }
             } catch (IOException e) {
                 last = e;
+            }
+        }
+        for (Catalog.Line dl : directLines) {
+            String firstUrl = dl.episodes().isEmpty() ? "" : dl.episodes().get(0).address().toString();
+            if (lines.isEmpty() || !seenFirstUrls.contains(firstUrl)) {
+                lines.add(dl);
+                if (!firstUrl.isEmpty()) seenFirstUrls.add(firstUrl);
             }
         }
         if (lines.isEmpty()) throw last != null ? last : new IOException("英文原声片源暂时无法连接，请稍后重试。");
         return new Catalog.Detail(entry.synopsis(), entry.tags(), lines);
     }
 
-    private static final ExecutorService QUERY_POOL = Executors.newCachedThreadPool();
+    private static final ExecutorService QUERY_POOL = Executors.newFixedThreadPool(10, r -> {
+        Thread t = new Thread(r, "atp-en-sources");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Map<String, CachedSearch> SEARCH_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, CachedDetail> DETAIL_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, CachedRaw> RAW_MACCMS_CACHE = new ConcurrentHashMap<>();
@@ -283,7 +357,7 @@ final class EnglishSources {
             futures.add(QUERY_POOL.submit(() -> searchMacCMS(ep, base)));
         }
 
-        long deadline = System.currentTimeMillis() + 4500L;
+        long deadline = System.currentTimeMillis() + 5500L;
         List<Catalog.Title> macItems = new ArrayList<>();
         for (Future<List<Catalog.Title>> f : futures) {
             long remain = Math.max(120L, deadline - System.currentTimeMillis());
@@ -311,10 +385,11 @@ final class EnglishSources {
         List<Catalog.Title> out = new ArrayList<>();
         try {
             String url = ep.baseUrl() + "?ac=detail&wd=" + URLEncoder.encode(keyword, StandardCharsets.UTF_8.name());
-            FetchOutcome res = fetchTextWithDiag(url, 3800, 5000);
+            FetchOutcome res = fetchTextWithDiag(url, 4500, 6500);
             String raw = res.body();
             if (raw == null) {
-                ENDPOINT_COOLDOWN.put(ep.key(), System.currentTimeMillis() + 90_000L);
+                ENDPOINT_COOLDOWN.put(ep.key(), System.currentTimeMillis()
+                        + (isHardBlockedError(res.error()) ? 300_000L : 90_000L));
                 return out;
             }
             if (!raw.trim().startsWith("{")) return out;
@@ -457,16 +532,271 @@ final class EnglishSources {
         if (ref.startsWith("maccms:")) {
             String[] parts = ref.split(":");
             if (parts.length == 3) {
-                for (MacCMSEndpoint ep : ENDPOINTS) {
-                    if (ep.key().equals(parts[1])) {
+                MacCMSEndpoint ep = endpointByKey(parts[1]);
+                IOException primaryErr = null;
+                if (ep != null) {
+                    try {
                         Catalog.Detail d = loadMacCMSDetail(ep, parts[2]);
                         DETAIL_CACHE.put(ref, new CachedDetail(System.currentTimeMillis() + 600_000L, d));
                         return d;
+                    } catch (IOException e) {
+                        primaryErr = e;
                     }
                 }
+                // 原采集站超时或 DNS 被拦截时，自动在其余可用英文采集站按同片名+同季检索兜底
+                Catalog.Detail fallback = loadMacCMSCrossEndpointFallback(title, parts[1]);
+                if (fallback != null && !fallback.lines().isEmpty()) {
+                    DETAIL_CACHE.put(ref, new CachedDetail(System.currentTimeMillis() + 600_000L, fallback));
+                    return fallback;
+                }
+                if (primaryErr != null) throw primaryErr;
             }
         }
         throw new IOException("不支持的补充片源类型。");
+    }
+
+    /** 判断动态 MacCMS 跨源兜底结果是否与目标英文条目同系列、同季且明确标注英文原声。 */
+    static boolean matchesSameEnglishTitle(String candidateName, String targetTitleName) {
+        if (candidateName == null || targetTitleName == null) return false;
+        if (!Catalog.Title.isEnglishTitle(candidateName)) return false;
+        String candKey = Catalog.Title.normalizedEnglishMergeKey(candidateName);
+        String targetKey = Catalog.Title.normalizedEnglishMergeKey(targetTitleName);
+        if (!candKey.isEmpty() && candKey.equals(targetKey)) return true;
+
+        int targetSeason = OnlineMetadataEnricher.parseSeasonNumber(targetTitleName);
+        int candSeason = OnlineMetadataEnricher.parseSeasonNumber(candidateName);
+        if (targetSeason != candSeason) return false;
+        String baseTarget = SearchResultSorter.compact(OnlineMetadataEnricher.cleanOnlineTitle(targetTitleName));
+        String baseCand = SearchResultSorter.compact(OnlineMetadataEnricher.cleanOnlineTitle(candidateName));
+        return !baseTarget.isEmpty() && baseTarget.equals(baseCand);
+    }
+
+    private static Catalog.Detail loadMacCMSCrossEndpointFallback(Catalog.Title title, String failedEpKey) {
+        if (title == null || title.name() == null || title.name().trim().isEmpty()) return null;
+        String keyword = OnlineMetadataEnricher.cleanOnlineTitle(title.name());
+        if (keyword.isEmpty()) keyword = SearchResultSorter.strippedBaseQuery(title.name());
+        if (keyword.isEmpty()) return null;
+
+        long now = System.currentTimeMillis();
+        List<Catalog.Line> lines = new ArrayList<>();
+        String desc = "";
+        String tags = "英文版";
+        for (MacCMSEndpoint ep : ENDPOINTS) {
+            if (ep.key().equals(failedEpKey)) continue;
+            Long cool = ENDPOINT_COOLDOWN.get(ep.key());
+            if (cool != null && cool > now) continue;
+            try {
+                String url = ep.baseUrl() + "?ac=detail&wd=" + URLEncoder.encode(keyword, StandardCharsets.UTF_8.name());
+                FetchOutcome res = fetchTextWithDiag(url, 5500, 7500);
+                if (res.body() == null) {
+                    if (isHardBlockedError(res.error())) {
+                        ENDPOINT_COOLDOWN.put(ep.key(), System.currentTimeMillis() + 300_000L);
+                    }
+                    continue;
+                }
+                if (!res.body().trim().startsWith("{")) continue;
+                JSONArray list = new JSONObject(res.body()).optJSONArray("list");
+                if (list == null) continue;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) continue;
+                    String candName = item.optString("vod_name", "").trim();
+                    if (!matchesSameEnglishTitle(candName, title.name())) continue;
+                    List<Catalog.Line> parsed = parseMacCMSLines(ep, item);
+                    if (parsed.isEmpty()) continue;
+                    lines.addAll(parsed);
+                    if (desc.isEmpty()) {
+                        desc = item.optString("vod_content", item.optString("vod_blurb", ""))
+                                .replaceAll("<[^>]+>", "").trim();
+                        String year = item.optString("vod_year", "").trim();
+                        String area = item.optString("vod_area", "").trim();
+                        tags = joinNonEmpty(year, area, "英文版");
+                    }
+                }
+                if (!lines.isEmpty()) break;
+            } catch (Exception ignored) {
+            }
+        }
+        return lines.isEmpty() ? null : new Catalog.Detail(desc, tags, lines);
+    }
+
+    private static String compactBaseForFallback(String rawName) {
+        if (rawName == null) return "";
+        String s = OnlineMetadataEnricher.cleanOnlineTitle(rawName);
+        s = s.replaceAll("(?i)(?:导演剪辑版|未删减版|蓝光修复版|修复版|重制版|完整版|高清版|蓝光版|加长版|典藏版|纪念版|tv版|4k版|hd版)$", "").trim();
+        s = s.replaceAll("(?:19|20)\\d{2}$", "").trim();
+        return SearchResultSorter.compact(s);
+    }
+
+    /**
+     * 主片源某影片触发「仅限手机 App 观看」拦截时，校验公开备用采集源候选条目是否精准匹配原片：
+     * - 必须主干片名一致、同季、同电影/剧集类型、同语种倾向，且非重制版不允许跨 ≥ 5 年错配；
+     * - 返回负分表示拒绝，正分越高越匹配（完整同写 > 同重制标记 > 同年份 > 集数更全）。
+     */
+    static int scoreGeneralFallbackCandidate(String candName, String candYear, Catalog.Title target, int episodeCount) {
+        return scoreGeneralFallbackCandidate(candName, candYear, target, episodeCount, "");
+    }
+
+    static int scoreGeneralFallbackCandidate(String candName, String candYear, Catalog.Title target,
+                                             int episodeCount, String extraTags) {
+        if (candName == null || candName.trim().isEmpty() || target == null || target.name() == null) return -1;
+        String targetBase = compactBaseForFallback(target.name());
+        String candBase = compactBaseForFallback(candName);
+        if (targetBase.isEmpty() || !targetBase.equals(candBase)) return -1;
+
+        int targetSeason = OnlineMetadataEnricher.parseSeasonNumber(target.name());
+        int candSeason = OnlineMetadataEnricher.parseSeasonNumber(candName);
+        if (targetSeason > 0 && candSeason != targetSeason) return -1;
+        if (targetSeason == 0 && candSeason >= 2) return -1;
+
+        boolean targetMovie = SearchResultSorter.containsMovieKeyword(SearchResultSorter.normalizeText(target.name()));
+        boolean candMovie = SearchResultSorter.containsMovieKeyword(SearchResultSorter.normalizeText(candName));
+        if (targetMovie != candMovie) return -1;
+
+        boolean targetEn = target.isEnglish();
+        boolean candEn = Catalog.Title.isEnglishTitle(candName);
+        if (targetEn != candEn) return -1;
+
+        boolean targetRemaster = OnlineMetadataEnricher.isRemasterTitle(target.name());
+        boolean candRemaster = OnlineMetadataEnricher.isRemasterTitle(candName);
+        int targetYear = OnlineMetadataEnricher.parseYear(target.name() + " " + target.subtitle()
+                + (extraTags != null ? " " + extraTags : ""));
+        int candYearNum = OnlineMetadataEnricher.parseYear(candName + " " + (candYear != null ? candYear : ""));
+        if (!targetRemaster && targetYear > 0 && candYearNum > 0 && Math.abs(candYearNum - targetYear) >= 5) {
+            return -1;
+        }
+
+        int score = 10;
+        if (SearchResultSorter.compact(candName).equals(SearchResultSorter.compact(target.name()))) {
+            score += 100;
+        }
+        if (candRemaster == targetRemaster) {
+            score += 40;
+        }
+        if (targetYear > 0 && candYearNum > 0) {
+            int diff = Math.abs(candYearNum - targetYear);
+            if (diff == 0) score += 30;
+            else if (diff == 1) score += 15;
+        }
+        score += Math.min(20, Math.max(0, episodeCount));
+        return score;
+    }
+
+    static Catalog.Detail loadGeneralMacCMSFallback(Catalog.Title title) {
+        return loadGeneralMacCMSFallback(title, "");
+    }
+
+    /** 主片源详情页提示仅限手机 App 观看或空线路时，并发检索公开备用 MacCMS 源并按片名/季号/年份精确兜底。 */
+    static Catalog.Detail loadGeneralMacCMSFallback(Catalog.Title title, String extraTags) {
+        if (title == null || title.name() == null || title.name().trim().isEmpty()) return null;
+        String cacheKey = "general:" + title.id();
+        CachedDetail cached = DETAIL_CACHE.get(cacheKey);
+        if (cached != null && cached.expiresAtMs() > System.currentTimeMillis()) {
+            return cached.detail();
+        }
+        String keyword = OnlineMetadataEnricher.cleanOnlineTitle(title.name())
+                .replaceAll("(?i)(?:导演剪辑版|未删减版|蓝光修复版|修复版|重制版|完整版|高清版|蓝光版|加长版|典藏版|纪念版|tv版|4k版|hd版)$", "")
+                .replaceAll("(?:19|20)\\d{2}$", "")
+                .trim();
+        if (keyword.length() < 2) keyword = OnlineMetadataEnricher.cleanOnlineTitle(title.name());
+        if (keyword.isEmpty()) return null;
+
+        long now = System.currentTimeMillis();
+        record ScoredMatch(int score, String desc, String tags, List<Catalog.Line> lines) {}
+        java.util.concurrent.ExecutorCompletionService<ScoredMatch> ecs =
+                new java.util.concurrent.ExecutorCompletionService<>(QUERY_POOL);
+        List<Future<ScoredMatch>> pending = new ArrayList<>();
+        final String searchKw = keyword;
+        final String hintTags = extraTags != null ? extraTags : "";
+        for (MacCMSEndpoint ep : GENERAL_FALLBACK_ENDPOINTS) {
+            Long cool = ENDPOINT_COOLDOWN.get(ep.key());
+            if (cool != null && cool > now) continue;
+            pending.add(ecs.submit(() -> {
+                try {
+                    String url = ep.baseUrl() + "?ac=detail&wd=" + URLEncoder.encode(searchKw, StandardCharsets.UTF_8.name());
+                    FetchOutcome res = fetchTextWithDiag(url, 6000, 12_000);
+                    if (res.body() == null) {
+                        if (isHardBlockedError(res.error())) {
+                            ENDPOINT_COOLDOWN.put(ep.key(), System.currentTimeMillis() + 300_000L);
+                        }
+                        return null;
+                    }
+                    if (!res.body().trim().startsWith("{")) return null;
+                    JSONArray list = new JSONObject(res.body()).optJSONArray("list");
+                    if (list == null) return null;
+
+                    ScoredMatch best = null;
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject item = list.optJSONObject(i);
+                        if (item == null) continue;
+                        String candName = item.optString("vod_name", "").trim();
+                        String candYear = item.optString("vod_year", "").trim();
+                        List<Catalog.Line> parsed = parseMacCMSLines(ep, item);
+                        if (parsed.isEmpty()) continue;
+                        int maxEps = 0;
+                        for (Catalog.Line l : parsed) maxEps = Math.max(maxEps, l.episodes().size());
+                        int sc = scoreGeneralFallbackCandidate(candName, candYear, title, maxEps, hintTags);
+                        if (sc < 0) continue;
+                        if (best == null || sc > best.score()) {
+                            List<Catalog.Line> labeled = new ArrayList<>(parsed.size());
+                            for (Catalog.Line l : parsed) {
+                                labeled.add(new Catalog.Line(l.name() + " · 备用公开源", l.episodes()));
+                            }
+                            String desc = Catalog.sanitizeDescription(
+                                    item.optString("vod_content", item.optString("vod_blurb", "")));
+                            String area = item.optString("vod_area", "").trim();
+                            String typeName = item.optString("type_name", "").trim();
+                            String tags = joinNonEmpty(candYear, area, typeName);
+                            best = new ScoredMatch(sc, desc, tags, labeled);
+                        }
+                    }
+                    return best;
+                } catch (Exception ignored) {
+                    return null;
+                }
+            }));
+        }
+
+        // 先到先得竞速：首个高分源一落地最多再等 1.2 秒收第二条备线，绝不因某一条源抖动卡死整页
+        List<ScoredMatch> matched = new ArrayList<>();
+        long deadline = System.currentTimeMillis() + 13_500L;
+        int completed = 0;
+        while (completed < pending.size()) {
+            long rem = deadline - System.currentTimeMillis();
+            if (rem <= 0) break;
+            try {
+                Future<ScoredMatch> done = ecs.poll(rem, TimeUnit.MILLISECONDS);
+                if (done == null) break;
+                completed++;
+                ScoredMatch m = done.get();
+                if (m != null && !m.lines().isEmpty()) {
+                    matched.add(m);
+                    // 拿到首条有效源后收紧剩余等待至 1200ms，兼顾极速首开与多线热备
+                    deadline = Math.min(deadline, System.currentTimeMillis() + 1200L);
+                }
+            } catch (Exception ignored) {
+                completed++;
+            }
+        }
+        for (Future<ScoredMatch> f : pending) {
+            if (!f.isDone()) f.cancel(true);
+        }
+        if (matched.isEmpty()) return null;
+        matched.sort((a, b) -> Integer.compare(b.score(), a.score()));
+
+        int topScore = matched.get(0).score();
+        List<Catalog.Line> mergedLines = new ArrayList<>();
+        String desc = matched.get(0).desc();
+        String tags = matched.get(0).tags();
+        for (ScoredMatch m : matched) {
+            // 仅合并与最高分同档次的备用线路（防止把 1995 版线路混进 2003 重制版）
+            if (topScore - m.score() <= 20) {
+                mergedLines.addAll(m.lines());
+            }
+        }
+        Catalog.Detail result = new Catalog.Detail(desc, tags, mergedLines);
+        DETAIL_CACHE.put(cacheKey, new CachedDetail(System.currentTimeMillis() + 600_000L, result));
+        return result;
     }
 
     private static Catalog.Detail loadArchiveDetail(ArchiveEntry entry) throws IOException {
@@ -754,15 +1084,47 @@ final class EnglishSources {
         return targetSeason <= 0 || itemSeason == targetSeason;
     }
 
+    /** 连接拒绝 / DNS 无法解析 / 握手重置属于硬阻断，无需重试并立即冷却；超时等瞬时抖动自动重试一次。 */
+    static boolean isHardBlockedError(String diagError) {
+        if (diagError == null || diagError.isEmpty()) return false;
+        return diagError.startsWith("ConnectException")
+                || diagError.startsWith("UnknownHostException")
+                || diagError.startsWith("SSLHandshakeException");
+    }
+
     private static Catalog.Detail loadMacCMSDetail(MacCMSEndpoint ep, String vodId) throws IOException {
-        String raw = fetchText(ep.baseUrl() + "?ac=detail&ids=" + vodId, 3500, 5000);
-        if (raw == null) throw new IOException("无法连接英文补充片源。");
+        String url = ep.baseUrl() + "?ac=detail&ids=" + vodId;
+        FetchOutcome res = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int connectMs = attempt == 0 ? 6000 : 8000;
+            int readMs = attempt == 0 ? 8000 : 10_000;
+            res = fetchTextWithDiag(url, connectMs, readMs);
+            if (res.body() != null) break;
+            if (isHardBlockedError(res.error())) {
+                ENDPOINT_COOLDOWN.put(ep.key(), System.currentTimeMillis() + 300_000L);
+                break;
+            }
+            if (attempt == 0) {
+                try {
+                    Thread.sleep(250L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        String raw = res != null ? res.body() : null;
+        if (raw == null) {
+            String errHint = (res != null && res.error() != null && !res.error().isEmpty())
+                    ? "（" + ep.label() + "：" + res.error() + "）" : "";
+            throw new IOException("无法连接英文补充片源" + errHint + "。");
+        }
         try {
             JSONObject obj = new JSONObject(raw);
             JSONArray list = obj.optJSONArray("list");
             if (list == null || list.length() == 0) throw new IOException("英文片源未返回详情。");
             JSONObject item = list.getJSONObject(0);
-            String desc = item.optString("vod_content", "").replaceAll("<[^>]+>", "").trim();
+            String desc = Catalog.sanitizeDescription(item.optString("vod_content", ""));
             String year = item.optString("vod_year", "").trim();
             String area = item.optString("vod_area", "").trim();
             String lang = item.optString("vod_lang", "英语").trim();

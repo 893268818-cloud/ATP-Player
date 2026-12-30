@@ -28,6 +28,11 @@ import java.util.concurrent.TimeUnit;
  */
 final class PinyinSuggestionResolver {
     private static final Map<String, List<String>> CACHE = new ConcurrentHashMap<>();
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "atp-pinyin-sug");
+        t.setDaemon(true);
+        return t;
+    });
 
     private PinyinSuggestionResolver() {}
 
@@ -40,38 +45,37 @@ final class PinyinSuggestionResolver {
         List<String> cached = CACHE.get(q);
         if (cached != null) return cached;
 
-        ExecutorService pool = Executors.newFixedThreadPool(3);
-        try {
-            Future<List<String>> fIqiyi = pool.submit(() -> fetchIqiyi(q));
-            Future<List<String>> fBili = pool.submit(() -> fetchBilibili(q));
-            Future<List<String>> fYouku = pool.submit(() -> fetchYouku(q));
+        Future<List<String>> fIqiyi = POOL.submit(() -> fetchIqiyi(q));
+        Future<List<String>> fBili = POOL.submit(() -> fetchBilibili(q));
+        Future<List<String>> fYouku = POOL.submit(() -> fetchYouku(q));
 
-            Map<String, Integer> scores = new LinkedHashMap<>();
-            merge(scores, safeGet(fIqiyi), 3);
-            merge(scores, safeGet(fYouku), 3);
-            merge(scores, safeGet(fBili), 2);
+        // 共享 1.3s 总预算（避免三路串行各等 2.2s 拖成 6.6s），超时立即取消慢源
+        long deadlineMs = System.currentTimeMillis() + 1300L;
+        Map<String, Integer> scores = new LinkedHashMap<>();
+        merge(scores, safeGet(fIqiyi, deadlineMs), 3);
+        merge(scores, safeGet(fYouku, deadlineMs), 3);
+        merge(scores, safeGet(fBili, deadlineMs), 2);
 
-            List<Map.Entry<String, Integer>> entries = new ArrayList<>(scores.entrySet());
-            entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        List<Map.Entry<String, Integer>> entries = new ArrayList<>(scores.entrySet());
+        entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
-            List<String> out = new ArrayList<>();
-            for (Map.Entry<String, Integer> e : entries) {
-                out.add(e.getKey());
-                if (out.size() >= 8) break;
-            }
-            if (!out.isEmpty()) {
-                CACHE.put(q, Collections.unmodifiableList(out));
-            }
-            return out;
-        } finally {
-            pool.shutdownNow();
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : entries) {
+            out.add(e.getKey());
+            if (out.size() >= 8) break;
         }
+        if (!out.isEmpty()) {
+            CACHE.put(q, Collections.unmodifiableList(out));
+        }
+        return out;
     }
 
-    private static List<String> safeGet(Future<List<String>> f) {
+    private static List<String> safeGet(Future<List<String>> f, long deadlineMs) {
+        long remain = Math.max(40L, deadlineMs - System.currentTimeMillis());
         try {
-            return f.get(2200, TimeUnit.MILLISECONDS);
+            return f.get(remain, TimeUnit.MILLISECONDS);
         } catch (Exception ignored) {
+            f.cancel(true);
             return Collections.emptyList();
         }
     }

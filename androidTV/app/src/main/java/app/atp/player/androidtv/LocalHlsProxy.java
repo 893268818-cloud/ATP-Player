@@ -31,7 +31,11 @@ final class LocalHlsProxy {
 
     private final SecureRandom random = new SecureRandom();
     private final Map<String, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
-    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final ExecutorService workers = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "atp-hls-worker");
+        t.setDaemon(true);
+        return t;
+    });
     private ServerSocket serverSocket;
     private int boundPort = 0;
 

@@ -18,13 +18,17 @@ final class FavoritesStore {
     record Item(Catalog.Title title, String note, long favoritedAt) {}
 
     private final SharedPreferences prefs;
+    private List<Item> cachedItems;
+    private java.util.Set<Long> cachedIds;
 
     FavoritesStore(Context context) {
         this.prefs = context.getSharedPreferences("atp-tv-favorites", Context.MODE_PRIVATE);
     }
 
-    List<Item> read() {
+    private synchronized void ensureLoaded() {
+        if (cachedItems != null) return;
         List<Item> list = new ArrayList<>();
+        java.util.Set<Long> ids = new java.util.HashSet<>();
         try {
             JSONArray arr = new JSONArray(prefs.getString("items", "[]"));
             for (int i = 0; i < arr.length(); i++) {
@@ -33,52 +37,65 @@ final class FavoritesStore {
                 String note = obj.optString("note", "");
                 long ts = obj.optLong("favoritedAt", 0L);
                 list.add(new Item(title, note, ts));
+                ids.add(title.id());
             }
         } catch (Exception ignored) {
         }
-        return list;
+        cachedItems = list;
+        cachedIds = ids;
     }
 
-    List<Catalog.Title> titles() {
-        List<Item> items = read();
-        List<Catalog.Title> out = new ArrayList<>(items.size());
-        for (Item item : items) out.add(item.title());
+    synchronized List<Item> read() {
+        ensureLoaded();
+        return new ArrayList<>(cachedItems);
+    }
+
+    synchronized List<Catalog.Title> titles() {
+        ensureLoaded();
+        List<Catalog.Title> out = new ArrayList<>(cachedItems.size());
+        for (Item item : cachedItems) out.add(item.title());
         return out;
     }
 
-    boolean isFavorited(long titleId) {
-        for (Item item : read()) {
-            if (item.title().id() == titleId) return true;
-        }
-        return false;
+    synchronized boolean isFavorited(long titleId) {
+        ensureLoaded();
+        return cachedIds.contains(titleId);
     }
 
     /** 切换收藏状态；返回最新状态（true=已收藏，false=已取消）。 */
-    boolean toggle(Catalog.Title title, String note) {
-        List<Item> items = read();
-        for (int i = 0; i < items.size(); i++) {
-            if (items.get(i).title().id() == title.id()) {
-                items.remove(i);
-                writeAll(items);
+    synchronized boolean toggle(Catalog.Title title, String note) {
+        ensureLoaded();
+        for (int i = 0; i < cachedItems.size(); i++) {
+            if (cachedItems.get(i).title().id() == title.id()) {
+                cachedItems.remove(i);
+                cachedIds.remove(title.id());
+                writeAll(cachedItems);
                 return false;
             }
         }
         String cleanNote = note != null ? note.trim() : "";
-        items.add(0, new Item(title, cleanNote, System.currentTimeMillis()));
-        if (items.size() > MAX_ENTRIES) {
-            items = items.subList(0, MAX_ENTRIES);
+        cachedItems.add(0, new Item(title, cleanNote, System.currentTimeMillis()));
+        cachedIds.add(title.id());
+        if (cachedItems.size() > MAX_ENTRIES) {
+            cachedItems = new ArrayList<>(cachedItems.subList(0, MAX_ENTRIES));
+            cachedIds.clear();
+            for (Item item : cachedItems) cachedIds.add(item.title().id());
         }
-        writeAll(items);
+        writeAll(cachedItems);
         return true;
     }
 
-    void remove(long titleId) {
-        List<Item> items = read();
-        items.removeIf(item -> item.title().id() == titleId);
-        writeAll(items);
+    synchronized void remove(long titleId) {
+        ensureLoaded();
+        if (cachedIds.remove(titleId)) {
+            cachedItems.removeIf(item -> item.title().id() == titleId);
+            writeAll(cachedItems);
+        }
     }
 
-    void clearAll() {
+    synchronized void clearAll() {
+        cachedItems = new ArrayList<>();
+        cachedIds = new java.util.HashSet<>();
         prefs.edit().remove("items").apply();
     }
 

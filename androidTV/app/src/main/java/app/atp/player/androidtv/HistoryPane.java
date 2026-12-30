@@ -1,6 +1,8 @@
 package app.atp.player.androidtv;
 
 import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,8 +16,10 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -46,6 +50,8 @@ final class HistoryPane {
     private final LinearLayout allSection;
     private final PosterGrid historyGrid;
     private final Map<Long, PlaybackHistory.Entry> latestMap = new HashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<Long, Long> enrichAttemptAtMs = new HashMap<>();
 
     HistoryPane(TvUi ui, Images images, PlaybackHistory history, FavoritesStore favorites,
                 OnlineMetadataEnricher enricher,
@@ -75,7 +81,7 @@ final class HistoryPane {
         ui.hgap(header, 10);
         countPill = ui.text("0 部", 11.5f, TvUi.MUTED, true);
         countPill.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3));
-        countPill.setBackground(ui.squircleOutline(0x1EFFFFFF, 0x2AFFFFFF, 1f, 10f));
+        countPill.setBackground(ui.squircle(0x1CFFFFFF, TvUi.RADIUS_BADGE));
         header.addView(countPill);
 
         View spacer = new View(ui.context());
@@ -112,7 +118,8 @@ final class HistoryPane {
         ui.sectionHeading(watchingHead, "正在观看", null);
         watchingSection.addView(watchingHead, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
         ui.gap(watchingSection, 8);
-        watchingRecycler = new RecyclerView(ui.context());
+        watchingRecycler = ui.horizontalRailRecyclerView();
+        watchingRecycler.setFocusable(false);
         watchingRecycler.setClipChildren(false);
         watchingRecycler.setClipToPadding(false);
         watchingRecycler.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -135,17 +142,30 @@ final class HistoryPane {
         ui.gap(watchingSection, 18);
         content.addView(watchingSection, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
 
-        // 全部历史（6 列统一海报网格，嵌套在 ScrollView 中关闭内滚动以统一焦点的平滑滚动体验）
+        // 全部历史（6 列统一海报网格，嵌套在 ScrollView 中关闭内滚动以统一焦点的平滑滚动体验；与 32dp 基准线严格对齐）
         allSection = ui.column();
-        allSection.setPadding(ui.dp(32), 0, ui.dp(32), 0);
-        ui.sectionHeading(allSection, "全部历史", null);
+        allSection.setPadding(ui.dp(22), 0, ui.dp(22), 0);
+        LinearLayout allHead = ui.row();
+        allHead.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        ui.sectionHeading(allHead, "全部历史", null);
+        allSection.addView(allHead, new LinearLayout.LayoutParams(TvUi.MATCH, TvUi.WRAP));
         ui.gap(allSection, 8);
         historyGrid = new PosterGrid(ui, images, 6, 130, onOpenDetail, null);
+        historyGrid.recyclerView().setFocusable(false);
         historyGrid.recyclerView().setNestedScrollingEnabled(false);
         historyGrid.setFavoriteChecker(t -> favorites.isFavorited(t.id()));
+        historyGrid.attachMetadataEnricher(enricher);
         historyGrid.setEpisodeBadgeProvider(t -> {
             PlaybackHistory.Entry e = latestMap.get(t.id());
             return e != null ? e.episode().name() : null;
+        });
+        historyGrid.setSeasonLabelProvider(t ->
+                DetailPane.resolveSeasonBadgeText(t.name(), enricher.peekCache(t.id())));
+        historyGrid.setFallbackPosterProvider(t -> {
+            OnlineMetadataEnricher.Metadata cached = enricher.peekCache(t.id());
+            if (cached == null) return null;
+            if (!cached.posterUrl().isEmpty()) return cached.posterUrl();
+            return !cached.backdropUrl().isEmpty() ? cached.backdropUrl() : null;
         });
         historyGrid.setSubtitleProvider(t -> {
             PlaybackHistory.Entry e = latestMap.get(t.id());
@@ -198,7 +218,70 @@ final class HistoryPane {
         watchingSection.setVisibility(active.isEmpty() ? View.GONE : View.VISIBLE);
 
         allSection.setVisibility(allMerged.isEmpty() ? View.GONE : View.VISIBLE);
-        historyGrid.set(titles);
+        // 上限展示最近 48 部合并历史，避免在低配电视 ScrollView 中一次挂载过多网格卡片
+        List<Catalog.Title> capped = titles.size() > 48 ? new ArrayList<>(titles.subList(0, 48)) : titles;
+        historyGrid.set(capped);
+        enrichHistoryArtwork(active, capped);
+    }
+
+    /** 主动补齐历史记录中所有「正在观看」16:9 剧照及「全部历史」TMDB 兜底封面，回包后原地刷新。 */
+    private void enrichHistoryArtwork(List<PlaybackHistory.Entry> active, List<Catalog.Title> allTitles) {
+        if (!enricher.isEnabled()) return;
+        long now = System.currentTimeMillis();
+        List<Catalog.Title> toEnrich = new ArrayList<>();
+        Set<Long> queued = new HashSet<>();
+        for (int i = 0; i < Math.min(16, active.size()); i++) {
+            Catalog.Title t = active.get(i).title();
+            if (shouldAttemptEnrich(t, now) && queued.add(t.id())) {
+                enrichAttemptAtMs.put(t.id(), now);
+                toEnrich.add(t);
+            }
+        }
+        for (int i = 0; i < Math.min(18, allTitles.size()); i++) {
+            Catalog.Title t = allTitles.get(i);
+            if (!queued.contains(t.id()) && shouldAttemptEnrich(t, now) && queued.add(t.id())) {
+                enrichAttemptAtMs.put(t.id(), now);
+                toEnrich.add(t);
+            }
+        }
+        for (Catalog.Title t : toEnrich) {
+            enricher.enrichForHome(t, meta -> main.post(() -> {
+                if (meta == null) return;
+                if (!meta.backdropUrl().isEmpty()) {
+                    watchingAdapter.notifyDataSetChanged();
+                }
+                if (!meta.posterUrl().isEmpty() || !meta.backdropUrl().isEmpty()) {
+                    historyGrid.refreshBadges();
+                }
+            }));
+        }
+    }
+
+    private boolean shouldAttemptEnrich(Catalog.Title title, long now) {
+        if (title == null || enricher.peekCache(title.id()) != null) return false;
+        Long prev = enrichAttemptAtMs.get(title.id());
+        return prev == null || (now - prev) >= 60_000L;
+    }
+
+    static String resolveContinuePrimaryArt(Catalog.Title title, OnlineMetadataEnricher.Metadata cached) {
+        if (cached != null && !cached.backdropUrl().isEmpty()) return cached.backdropUrl();
+        String p = title.poster() != null ? title.poster().trim() : "";
+        if (!p.isEmpty() && !p.contains("archive.org") && !p.contains("guangsuimage.com")) return p;
+        if (cached != null && !cached.posterUrl().isEmpty()) return cached.posterUrl();
+        return p;
+    }
+
+    static String resolveContinueFallbackArt(Catalog.Title title, OnlineMetadataEnricher.Metadata cached, String primary) {
+        String p = title.poster() != null ? title.poster().trim() : "";
+        if (!p.isEmpty() && !p.equals(primary) && !p.contains("guangsuimage.com")) return p;
+        if (cached != null && !cached.posterUrl().isEmpty() && !cached.posterUrl().equals(primary)) {
+            return cached.posterUrl();
+        }
+        return null;
+    }
+
+    void resetScroll() {
+        scrollView.post(() -> scrollView.scrollTo(0, 0));
     }
 
     boolean focusContent() {
@@ -207,6 +290,10 @@ final class HistoryPane {
             if (vh != null) return vh.itemView.requestFocus();
         }
         return !historyGrid.isEmpty() && historyGrid.focusFirst();
+    }
+
+    boolean focusTitle(long titleId) {
+        return historyGrid.focusTitle(titleId);
     }
 
     private final class WatchingHolder extends RecyclerView.ViewHolder {
@@ -228,9 +315,10 @@ final class HistoryPane {
         public void onBindViewHolder(WatchingHolder holder, int position) {
             PlaybackHistory.Entry entry = watchingItems.get(position);
             OnlineMetadataEnricher.Metadata cached = enricher.peekCache(entry.title().id());
-            String art = (cached != null && !cached.backdropUrl().isEmpty())
-                    ? cached.backdropUrl() : entry.title().poster();
-            holder.card.bind(entry, art, onResume, e -> ui.actionMenuDialog(e.title().name(), List.of(
+            String primary = resolveContinuePrimaryArt(entry.title(), cached);
+            String fallback = resolveContinueFallbackArt(entry.title(), cached, primary);
+            String seasonHint = DetailPane.resolveSeasonBadgeText(entry.title().name(), cached);
+            holder.card.bind(entry, primary, fallback, seasonHint, onResume, e -> ui.actionMenuDialog(e.title().name(), List.of(
                     new TvUi.DialogAction("继续播放 · " + e.episode().name(), false, () -> onResume.accept(e)),
                     new TvUi.DialogAction("查看影片详情", false, () -> onOpenDetail.accept(e.title())),
                     new TvUi.DialogAction("从继续观看移除", true, () -> {

@@ -31,6 +31,10 @@ public class PlayerControlLogicTest {
         assertEquals("12:02", PlayerScreen.formatPlaybackClock(722_000L));
         assertEquals("1:05:09", PlayerScreen.formatPlaybackClock(3_909_000L));
         assertEquals("猎魔人第三季 · 第1集", PlayerScreen.formatHeadline("猎魔人第三季", "第1集"));
+        assertEquals("汪汪队之小砾与工程家族 · 第 1 季 · 第1集",
+                PlayerScreen.formatHeadline("汪汪队之小砾与工程家族", "第 1 季", "第1集"));
+        assertEquals("汪汪队立大功第十二季英语 · 第3集",
+                PlayerScreen.formatHeadline("汪汪队立大功第十二季英语", "第 12 季", "第3集"));
         assertEquals("以他人之名", PlayerScreen.formatHeadline("以他人之名", "正片"));
         assertEquals("4K", PlayerScreen.formatResolutionBadge(3840, 2160));
         assertEquals("1080P", PlayerScreen.formatResolutionBadge(1920, 1080));

@@ -195,6 +195,18 @@ public class SearchResultSorterTest {
     }
 
     @Test
+    public void spinoffRubbleQueryDoesNotPullInMainPawPatrolEnglishEntries() {
+        assertTrue(EnglishSources.matchLocalArchive("小砾工程队").isEmpty());
+        assertTrue(EnglishSources.matchLocalArchive("汪汪队之小砾与工程家族").isEmpty());
+        assertTrue(EnglishSources.matchLocalArchive("汪汪队 小砾").isEmpty());
+        // 主系列多词检索依然精确命中对应季/大电影
+        List<Catalog.Title> s1 = EnglishSources.matchLocalArchive("汪汪队 第一季");
+        assertEquals(1, s1.size());
+        assertEquals("汪汪队立大功 第一季 英文版", s1.get(0).name());
+        assertTrue(EnglishSources.matchLocalArchive("汪汪队 英文").size() >= 6);
+    }
+
+    @Test
     public void macCmsOutOfOrderEpisodesAreSortedNumerically() {
         List<Catalog.Episode> eps = new java.util.ArrayList<>(Arrays.asList(
                 new Catalog.Episode(java.net.URI.create("https://example.com/1.m3u8"), "第1集"),
@@ -219,5 +231,151 @@ public class SearchResultSorterTest {
         assertEquals(3, OnlineMetadataEnricher.parseSeasonNumber("猎魔人第三季"));
         assertEquals("海底小纵队", OnlineMetadataEnricher.cleanOnlineTitle("海底小纵队 第一季 英文版"));
         assertEquals(1, OnlineMetadataEnricher.parseSeasonNumber("海底小纵队 第一季 英文版"));
+    }
+
+    @Test
+    public void taxiDriverAndRelatedSeriesKeepSeasonsTogetherAndSpecialsAfter() {
+        List<Catalog.Title> input = Arrays.asList(
+                t(248771, "出租车"),
+                t(26223, "出租车"),
+                t(235491, "模范出租车2终映特辑"),
+                t(312906, "模范出租车3"),
+                t(37094, "模范出租车"),
+                t(40823, "模范出租车2"),
+                t(344545, "午夜出租车"),
+                t(2411, "午夜出租车"),
+                t(246169, "出租车司机的移民计划"),
+                t(40980, "出租车司机"),
+                t(240070, "出租车司机")
+        );
+        List<Catalog.Title> sorted = SearchResultSorter.sort(input, "出租车", false);
+        int idx = -1;
+        for (int i = 0; i < sorted.size(); i++) {
+            if ("模范出租车".equals(sorted.get(i).name())) {
+                idx = i;
+                break;
+            }
+        }
+        assertTrue(idx >= 0);
+        assertEquals("模范出租车2", sorted.get(idx + 1).name());
+        assertEquals("模范出租车3", sorted.get(idx + 2).name());
+        assertEquals("模范出租车2终映特辑", sorted.get(idx + 3).name());
+    }
+
+    @Test
+    public void subSeriesWithZhiAndSpecialEditionsStayGrouped() {
+        List<Catalog.Title> qing = SearchResultSorter.sort(Arrays.asList(
+                t(233399, "庆余年第一季特别版"),
+                t(170530, "庆余年第二季"),
+                t(27139, "庆余年第一季")
+        ), "庆余年", false);
+        assertEquals("庆余年第一季", qing.get(0).name());
+        assertEquals("庆余年第二季", qing.get(1).name());
+        assertEquals("庆余年第一季特别版", qing.get(2).name());
+
+        List<Catalog.Title> witcher = SearchResultSorter.sort(Arrays.asList(
+                t(340218, "猎魔女团之星光征程"),
+                t(349084, "猎魔师"),
+                t(345895, "猎魔女团之无畏同行"),
+                t(355644, "猎魔女团之末世求生")
+        ), "猎魔人", false);
+        assertEquals("猎魔女团之无畏同行", witcher.get(0).name());
+        assertEquals("猎魔女团之星光征程", witcher.get(1).name());
+        assertEquals("猎魔女团之末世求生", witcher.get(2).name());
+        assertEquals("猎魔师", witcher.get(3).name());
+    }
+
+    @Test
+    public void curatedDirectFallbackAndCrossEndpointMatchingWorkCleanly() {
+        // 核验条目追加 |direct: 直链兜底后，原有 maccms 去重仍精准命中且能解析出有效直链
+        assertTrue(EnglishSources.isCuratedVod("360", 70703L));
+        assertTrue(EnglishSources.isCuratedVod("360", 57458L));
+        assertFalse(EnglishSources.isCuratedVod("direct", 0L));
+
+        List<Catalog.Line> movie2Lines = EnglishSources.parseDirectFallbackLines(
+                "maccms:360:57458|direct:https://vod2.maowushi.com/20240504/vAfLsqYl/index.m3u8|direct:https://play.modujx10.com/20240327/nte5wp2z/index.m3u8",
+                "汪汪队立大功大电影2：超能大冒险 英文版");
+        assertEquals(2, movie2Lines.size());
+        assertEquals("https://vod2.maowushi.com/20240504/vAfLsqYl/index.m3u8",
+                movie2Lines.get(0).episodes().get(0).address().toString());
+        assertEquals("https://play.modujx10.com/20240327/nte5wp2z/index.m3u8",
+                movie2Lines.get(1).episodes().get(0).address().toString());
+        // 拒绝非 HTTPS 的非法直链
+        assertTrue(EnglishSources.parseDirectFallbackLines("maccms:360:1|direct:http://insecure.example/a.m3u8", "测试").isEmpty());
+
+        // 跨源兜底严格匹配同系列、同季且明确标注英文的条目，绝不混入国语或异季
+        assertTrue(EnglishSources.matchesSameEnglishTitle("汪汪队立大功第12季英语", "汪汪队立大功 第十二季 英文版"));
+        assertFalse(EnglishSources.matchesSameEnglishTitle("汪汪队立大功第12季", "汪汪队立大功 第十二季 英文版"));
+        assertFalse(EnglishSources.matchesSameEnglishTitle("汪汪队立大功第11季英语", "汪汪队立大功 第十二季 英文版"));
+        assertFalse(EnglishSources.matchesSameEnglishTitle("汪汪队立大功第12季国语", "汪汪队立大功 第十二季 英文版"));
+
+        // 硬阻断错误与可重试超时区分
+        assertTrue(EnglishSources.isHardBlockedError("ConnectException(Failed to connect)"));
+        assertTrue(EnglishSources.isHardBlockedError("UnknownHostException(360zy.com)"));
+        assertTrue(EnglishSources.isHardBlockedError("SSLHandshakeException(Connection reset)"));
+        assertFalse(EnglishSources.isHardBlockedError("SocketTimeoutException(timeout)"));
+    }
+
+    @Test
+    public void evaAndRemakePrefixFranchisesSortAndAliasCleanly() {
+        // EVA 别名映射：不误触发英文偏好，且短 ASCII 词按词边界防误伤
+        assertEquals("福音战士", SearchResultSorter.canonicalQuery("eva"));
+        assertEquals("福音战士", SearchResultSorter.canonicalQuery("Evangelion"));
+        assertEquals("福音战士", SearchResultSorter.canonicalQuery("新世纪福音战士"));
+        assertFalse(SearchResultSorter.prefersEnglish("eva"));
+        assertTrue(SearchResultSorter.prefersEnglish("PAW Patrol"));
+        assertTrue(SearchResultSorter.namesMatch("EVA爆笑学园", "福音战士"));
+        assertTrue(SearchResultSorter.namesMatch("新福音战士剧场版终", "福音战士"));
+        assertFalse(SearchResultSorter.namesMatch("梦醒10分", "福音战士"));
+        assertFalse(SearchResultSorter.namesMatch("Evangeline", "eva"));
+        assertTrue(SearchResultSorter.namesFor("Evan").isEmpty());
+
+        // 12 部 EVA 全版本排序：1995 TV → 2003 重制版 → 1997 旧剧场版 → 序/破/Q/终 → 30周年短片 → 衍生/纪录片
+        List<Catalog.Title> evaInput = Arrays.asList(
+                new Catalog.Title(108204L, "再见了所有的福音战士～庵野秀明的1214日～", "", "2021 / 日本 / 纪录片", ""),
+                new Catalog.Title(180824L, "福音战士新剧场版破", "", "2009 / 日本 / 动画", ""),
+                new Catalog.Title(329418L, "新世纪福音战士30周年纪念动画短片", "", "2026 / 日本 / 动画片", ""),
+                new Catalog.Title(179831L, "新福音战士剧场版终", "", "2021 / 日本 / 动画", ""),
+                new Catalog.Title(265362L, "新世纪福音战士2003重制版", "", "2003 / 日本 / 动画", ""),
+                new Catalog.Title(20005L, "EVA爆笑学园", "", "2007 / 日本 / 短片", ""),
+                new Catalog.Title(179949L, "福音战士新剧场版Q", "", "2012 / 日本 / 动画", ""),
+                new Catalog.Title(179885L, "新世纪福音战士剧场版Air/真心为你", "", "1997 / 日本 / 动画", ""),
+                new Catalog.Title(25306L, "新世纪福音战士", "", "1995 / 日本 / 动画", ""),
+                new Catalog.Title(180823L, "福音战士新剧场版序", "", "2007 / 日本 / 动画", ""),
+                new Catalog.Title(23622L, "新世纪福音战士剧场版死与新生", "", "1997 / 日本 / 动画", "")
+        );
+        List<Catalog.Title> sorted = SearchResultSorter.sort(evaInput, "福音战士", false);
+        assertEquals("新世纪福音战士", sorted.get(0).name());
+        assertEquals("新世纪福音战士2003重制版", sorted.get(1).name());
+        assertEquals("新世纪福音战士剧场版Air/真心为你", sorted.get(2).name());
+        assertEquals("新世纪福音战士剧场版死与新生", sorted.get(3).name());
+        assertEquals("福音战士新剧场版序", sorted.get(4).name());
+        assertEquals("福音战士新剧场版破", sorted.get(5).name());
+        assertEquals("福音战士新剧场版Q", sorted.get(6).name());
+        assertEquals("新福音战士剧场版终", sorted.get(7).name());
+        assertEquals("新世纪福音战士30周年纪念动画短片", sorted.get(8).name());
+        assertEquals("EVA爆笑学园", sorted.get(9).name());
+        assertEquals("再见了所有的福音战士～庵野秀明的1214日～", sorted.get(10).name());
+
+        // 同类其它「新」字开头重制番（新攻壳机动队 / 新狼与香辛料）自动进入主系列第一梯队，不再沉底
+        List<Catalog.Title> gits = SearchResultSorter.sort(Arrays.asList(
+                new Catalog.Title(133039L, "攻壳机动队塔奇克马的日常", "", "2002 / 日本", ""),
+                new Catalog.Title(179980L, "攻壳机动队新剧场版", "", "2015 / 日本", ""),
+                new Catalog.Title(311715L, "新攻壳机动队", "", "2026 / 日本", ""),
+                new Catalog.Title(214535L, "攻壳机动队", "", "1995 / 日本", "")
+        ), "攻壳机动队", false);
+        assertEquals("攻壳机动队", gits.get(0).name());
+        assertEquals("新攻壳机动队", gits.get(1).name());
+        assertEquals("攻壳机动队新剧场版", gits.get(2).name());
+        assertEquals("攻壳机动队塔奇克马的日常", gits.get(3).name());
+
+        List<Catalog.Title> spice = SearchResultSorter.sort(Arrays.asList(
+                new Catalog.Title(1L, "狼与笼中鸟", "", "2022 / 中国大陆", ""),
+                new Catalog.Title(288615L, "新狼与香辛料", "", "2024 / 日本", ""),
+                new Catalog.Title(2L, "狼与香辛料", "", "2008 / 日本", "")
+        ), "狼与香辛料", false);
+        assertEquals("狼与香辛料", spice.get(0).name());
+        assertEquals("新狼与香辛料", spice.get(1).name());
+        assertEquals("狼与笼中鸟", spice.get(2).name());
     }
 }
