@@ -350,16 +350,16 @@ class DesktopWindow(PlayerWindow):
         # 播放页：沿用 PlayerWindow 的界面，加上返回栏与播控增强
         player_page = self.takeCentralWidget()
         self.player_page = player_page
-        self._floating_hud = sys.platform == "darwin"
         if sys.platform == "darwin":
             player_page.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
             player_page.setMouseTracking(True)
             self.screen.setMouseTracking(True)
         self.player_bar = self._build_player_bar()
         self.player_top_row = QWidget()
-        if self._floating_hud:
-            # 只给 macOS 悬浮顶栏用：Windows 上它会变成分层子窗口，Qt 会多加一次边距，画出错位的第二层顶栏
+        if sys.platform == "darwin":
+            # Windows 上不能设：会变成分层子窗口，Qt 会多加一次边距，画出错位的第二层工具栏
             self.player_top_row.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.controls.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         top_row_layout = QHBoxLayout(self.player_top_row)
         top_row_layout.setContentsMargins(0, 0, 0, 0)
         top_row_layout.setSpacing(0)
@@ -369,17 +369,13 @@ class DesktopWindow(PlayerWindow):
         top_row_layout.addWidget(self.traffic_light_spacer)
         top_row_layout.addWidget(self.player_bar, 1)
         self._build_extra_controls()
-        if self._floating_hud:
-            # macOS 下顶栏与底栏悬浮在视频之上，隐藏/唤出时画面零抖动，且不挤压观影视野
-            self.main_layout.removeWidget(self.controls)
-            self.player_top_row.setParent(player_page)
-            self.controls.setParent(player_page)
-            self.controls.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            self.player_top_row.raise_()
-            self.controls.raise_()
-        else:
-            player_page.layout().insertWidget(0, self.player_top_row)
-        self._apply_player_margins()
+        # 视频始终占满播放页，顶栏与底栏浮在上面，隐藏和唤出都不改变画面尺寸
+        self.main_layout.removeWidget(self.controls)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(0)
+        self.player_top_row.setParent(player_page)
+        self.controls.setParent(player_page)
+        self._layout_floating_hud()
 
         self.stack = QStackedWidget()
         self.stack.addWidget(player_page)
@@ -696,8 +692,6 @@ class DesktopWindow(PlayerWindow):
                 self.showMaximized()
 
     def _layout_floating_hud(self):
-        if not getattr(self, "_floating_hud", False) or not hasattr(self, "player_page"):
-            return
         w = self.player_page.width()
         h = self.player_page.height()
         if w <= 0 or h <= 0:
@@ -713,22 +707,6 @@ class DesktopWindow(PlayerWindow):
         self.player_top_row.raise_()
         self.controls.raise_()
 
-    def _apply_player_margins(self):
-        if getattr(self, "_floating_hud", False):
-            self.main_layout.setContentsMargins(0, 0, 0, 0)
-            self.main_layout.setSpacing(0)
-            self._layout_floating_hud()
-            return
-        if not self.hud_visible:
-            self.main_layout.setContentsMargins(0, 0, 0, 0)
-            self.main_layout.setSpacing(0)
-            return
-        if sys.platform == "darwin" and not self.isFullScreen():
-            self.main_layout.setContentsMargins(16, 6, 16, 16)
-        else:
-            self.main_layout.setContentsMargins(20, 14, 20, 16)
-        self.main_layout.setSpacing(12)
-
     def _sync_mac_chrome(self):
         if sys.platform != "darwin":
             return
@@ -738,7 +716,7 @@ class DesktopWindow(PlayerWindow):
             mac_window.set_traffic_lights_visible(self, self.hud_visible or not self._on_player_page())
         if hasattr(self, "traffic_light_spacer"):
             self.traffic_light_spacer.setVisible(not is_fs)
-        self._apply_player_margins()
+        self._layout_floating_hud()
         if hasattr(self, "page") and self.page is not None:
             self.page.runJavaScript(
                 f'document.documentElement.classList.add("mac-immersive");'
@@ -1426,7 +1404,6 @@ class DesktopWindow(PlayerWindow):
             self._layout_floating_hud()
         self.player_top_row.setVisible(visible)
         self.controls.setVisible(visible)
-        self._apply_player_margins()
         if sys.platform == "darwin" and not self.isFullScreen():
             mac_window.set_traffic_lights_visible(self, visible or not self._on_player_page())
         if visible:
